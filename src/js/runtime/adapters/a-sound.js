@@ -1,0 +1,167 @@
+//runtime/adapters/a-sound — A-Frame components: the deployed runtime surface.
+//
+//This is echo-engine "living above a-faraway-land": drop <a-scene echo-soundscape="src:…">
+//into a world and it boots the AudioContext + Engine + SoundscapeStreamer + SceneAdapter,
+//ties the listener to the active camera, and client-pulls + spatialises sound as the user
+//moves. Entity-level <a-entity echo-emitter="…"> hand-places a source that tracks its
+//object3D. No server, no SharedArrayBuffer required.
+//
+//a-faraway-land coupling is DUCK-TYPED and null-safe (the engine works standalone): if a
+//`[land-terrain]` sibling exposes getMaterialMaskAt (its Phase D hook — currently a stub
+//returning null), we read the splat material at the listener to drive material absorption
+//and derive the ecotope biome. Until that hook lands we fall back to a configured default
+//biome, so this file is ready to wire in with zero changes on our side.
+//
+//Guarded by `if(AFRAME)`, so the file is inert (registers nothing) under Node/headless.
+
+Echo.runtime = Echo.runtime || {};
+Echo.runtime.adapters = Echo.runtime.adapters || {};
+
+(function(){
+  if(typeof AFRAME === 'undefined') return; //headless / non-A-Frame: no-op
+
+  var S = Echo.core.spatializer, MED = Echo.core.medium, ECO = Echo.core.ecotope,
+      RS = Echo.runtime.streaming, RA = Echo.runtime.adapters;
+
+  AFRAME.registerComponent('echo-soundscape', {
+    schema: {
+      src: { type: 'string', default: '' },           //soundscape.json manifest URL
+      streamRadius: { type: 'number', default: 64 },
+      maxVoices: { type: 'number', default: 24 },
+      ecotope: { type: 'boolean', default: true },
+      defaultBiome: { type: 'string', default: '' },
+      terrainSelector: { type: 'string', default: '[land-terrain]' },
+      masterGain: { type: 'number', default: 1 }
+    },
+
+    init: function(){
+      var self = this, sceneEl = this.el.sceneEl;
+      this.ready = false;
+
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new Ctx();
+      this.engine = S.Engine.create(this.ctx, { maxVoices: this.data.maxVoices, masterGain: this.data.masterGain });
+      this.ecotope = this.data.ecotope ? new ECO.EcotopeEngine() : null;
+      this.streamer = new RS.SoundscapeStreamer({ audioContext: this.ctx, streamRadius: this.data.streamRadius });
+      this.adapter = new RA.SceneAdapter({
+        engine: this.engine, streamer: this.streamer, ecotope: this.ecotope,
+        maxSources: this.data.maxVoices, envProvider: this._envProvider.bind(this)
+      });
+      Echo.runtime.adapters._active = this; //let echo-emitter find us
+
+      //AudioContext needs a user gesture; resume on first interaction (and on enter-vr).
+      var resume = function(){ if(self.ctx.state === 'suspended') self.ctx.resume(); };
+      ['click', 'touchstart', 'keydown'].forEach(function(ev){
+        window.addEventListener(ev, resume, { once: true, passive: true });
+      });
+      sceneEl.addEventListener('enter-vr', resume);
+
+      if(this.data.src){
+        this.streamer.load(this.data.src).then(function(m){
+          self._applyManifest(m);
+          self.ready = true;
+          console.info('[echo] soundscape ready: ' + m.assets.length + ' assets, ' + m.emitters.length + ' emitters');
+        })['catch'](function(err){ console.error('[echo] soundscape load failed:', err); });
+      } else {
+        this.ready = true; //manifest-less: echo-emitter / ecotope only
+      }
+    },
+
+    //Register manifest-provided ecotope pools + material/biome overrides.
+    _applyManifest: function(m){
+      if(m.materialAbsorption){
+        for(var name in m.materialAbsorption) MED.registerMaterial(name, m.materialAbsorption[name]);
+      }
+      this._biomeMap = m.biomeMap || RS.biomeFromMaterial && Echo.runtime.streaming.DEFAULT_BIOME_MAP;
+      if(this.ecotope && Array.isArray(m.ecotope)){
+        this.ecotope.clear();
+        for(var i = 0; i < m.ecotope.length; i++) this.ecotope.addPool(m.ecotope[i]);
+      }
+    },
+
+    //env at the listener: medium air + (if terrain exposes it) material absorption + biome.
+    _envProvider: function(listenerPos){
+      var env = { air: MED.DEFAULTS, biome: this.data.defaultBiome || null };
+      var api = this._terrainApi();
+      if(api && typeof api.getMaterialMaskAt === 'function'){
+        var weights = api.getMaterialMaskAt(listenerPos.x, listenerPos.z); //a-faraway-land Phase D
+        if(weights){
+          var names = Object.keys(weights), w = names.map(function(n){ return weights[n]; });
+          env.material = MED.blend(names, w);
+          env.biome = RS.biomeFromMaterial(weights, this._biomeMap) || env.biome;
+        }
+      }
+      return env;
+    },
+
+    _terrainApi: function(){
+      if(this._api !== undefined) return this._api; //cache (incl. null)
+      var el = this.el.sceneEl.querySelector(this.data.terrainSelector);
+      var comp = el && el.components && el.components['land-terrain'];
+      this._api = (comp && comp.api) || null;
+      return this._api;
+    },
+
+    //Asset resolver for ecotope one-shots (cached buffer, kick a fetch if missing).
+    _ecotopeAsset: function(assetId){
+      var buf = this.streamer.cache.get(assetId);
+      if(!buf) this.streamer.ensureAsset(assetId);
+      return buf;
+    },
+
+    tick: function(time, dtMs){
+      if(!this.ready) return;
+      var cam = this.el.sceneEl.camera;
+      var listenerObj = cam && (cam.el ? cam.el.object3D : cam); //A-Frame camera entity or THREE cam
+      this.adapter.update((dtMs || 16) / 1000, listenerObj, { ecotopeAsset: this._ecotopeAsset.bind(this) });
+    },
+
+    remove: function(){
+      if(this.engine) this.engine.freeAll();
+      if(Echo.runtime.adapters._active === this) Echo.runtime.adapters._active = null;
+    }
+  });
+
+  //Hand-placed emitter on an entity; its world position tracks the object3D each frame.
+  AFRAME.registerComponent('echo-emitter', {
+    schema: {
+      assetId: { type: 'string', default: '' },
+      kind: { type: 'string', default: 'point' },
+      volume: { type: 'number', default: 1 },
+      loop: { type: 'boolean', default: true },
+      refDistance: { type: 'number', default: 1 },
+      maxDistance: { type: 'number', default: 10000 }
+    },
+
+    init: function(){
+      this._scene = Echo.runtime.adapters._active || null;
+      if(!this._scene){ console.warn('[echo] echo-emitter needs an echo-soundscape on the scene'); return; }
+      this._entry = {
+        id: 'emitter-' + this.el.id + '-' + Math.random().toString(36).slice(2),
+        kind: this.data.kind, assetId: this.data.assetId || null,
+        volume: this.data.volume, loop: this.data.loop,
+        refDistance: this.data.refDistance, maxDistance: this.data.maxDistance,
+        position: [0, 0, 0]
+      };
+      this._scene.adapter.extraEmitters.push(this._entry);
+      //Ensure the asset is fetched so sync() can spawn it once decoded.
+      if(this._entry.assetId != null && this._scene.streamer) this._scene.streamer.ensureAsset(this._entry.assetId);
+    },
+
+    tick: function(){
+      if(!this._entry) return;
+      var p = this.el.object3D.position; //(local; world-tracking refinement is a forward note)
+      this._entry.position[0] = p.x; this._entry.position[1] = p.y; this._entry.position[2] = p.z;
+    },
+
+    remove: function(){
+      if(!this._scene || !this._entry) return;
+      var arr = this._scene.adapter.extraEmitters, i = arr.indexOf(this._entry);
+      if(i >= 0) arr.splice(i, 1);
+    }
+  });
+})();
+
+if(typeof module !== 'undefined' && module.exports){
+  module.exports = Echo.runtime.adapters;
+}

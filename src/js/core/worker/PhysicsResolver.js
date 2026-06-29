@@ -1,0 +1,112 @@
+//worker/PhysicsResolver — the per-frame "physics" pass, factored out of any thread.
+//
+//This is the producer half of the thread spine: given the current emitter set, the
+//listener position, and the medium, it RESOLVES every emitter into the frozen param
+//schema (gain/filter/position/cone …) and publishes one consistent snapshot. It is
+//exactly the work the SceneAdapter does inline today on the main thread — lifted into a
+//pure, framework-free class so it can run on a Worker (physics-worker.js) OR on the main
+//thread as a fallback when threading is unavailable. The Worker is therefore an
+//OPTIMISATION, not a requirement; the resolution logic is identical either way and is
+//unit-testable with plain `node` (no Web Audio, no real Worker).
+//
+//Coordinate convention (see Emitter.js): the AudioListener sits at the origin carrying
+//world ORIENTATION; emitters emit positions TRANSLATED by the listener position but kept
+//in world axes. So the resolver only needs the listener's POSITION — orientation is the
+//main-thread AudioListener's job. That keeps the Worker free of any rotation math.
+
+Echo.core = Echo.core || {};
+Echo.core.worker = Echo.core.worker || {};
+
+(function(W){
+
+  function PhysicsResolver(opts){
+    opts = opts || {};
+    this.maxSources = opts.maxSources || 64;
+    this.emitters = [];                                   //live Emitter instances
+    this.listener = { position: { x: 0, y: 0, z: 0 } };
+    this.env = opts.env || { air: (Echo.core.medium && Echo.core.medium.DEFAULTS) };
+    this.medium = null;                                   //global percept preset (e.g. UNDERWATER)
+    this.mediumAmount = 1;
+  }
+
+  //Accept either ready Emitter instances (anything exposing toSlot) or plain authoring
+  //descriptors (the cross-thread form — functions don't survive structured clone), which
+  //we rebuild via the shared factory so the Worker reconstructs them exactly as the
+  //adapter would.
+  PhysicsResolver.prototype.setEmitters = function(list){
+    var EM = Echo.core.emitters, out = [];
+    for(var i = 0; i < list.length; i++){
+      var e = list[i];
+      out.push((e && typeof e.toSlot === 'function') ? e : EM.fromEntry(e));
+    }
+    this.emitters = out;
+    return this;
+  };
+
+  PhysicsResolver.prototype.setListener = function(pose){
+    //Accept {x,y,z}, [x,y,z], or {position:{...}} — be liberal about the producer side.
+    var p = pose && pose.position ? pose.position : pose;
+    if(Array.isArray(p)) p = { x: p[0], y: p[1], z: p[2] };
+    if(p) this.listener.position = { x: p.x || 0, y: p.y || 0, z: p.z || 0 };
+    return this;
+  };
+
+  PhysicsResolver.prototype.setEnv = function(env){ this.env = env || this.env; return this; };
+
+  //A global medium PERCEPT applied to every slot AFTER per-emitter resolution — the
+  //underwater preset (steep LPF, spatial collapse, wetter) is the canonical case. Pass
+  //null to clear (back to air). `amount` 0..1 lets the host crossfade in/out.
+  PhysicsResolver.prototype.setMedium = function(preset, amount){
+    this.medium = preset || null;
+    this.mediumAmount = amount == null ? 1 : amount;
+    return this;
+  };
+
+  //Resolve every emitter into `snapshot` (a SabSnapshot or LocalSnapshot — both expose a
+  //flat `.floats` and the beginWrite/endWrite seqlock bracket). Slots with no emitter are
+  //zeroed (flags=0 ⇒ inactive) so the consumer reclaims their voices. Returns the source
+  //count the consumer should scan (== maxSources; slot index IS sourceId, per schema).
+  PhysicsResolver.prototype.resolve = function(snapshot){
+    var T = Echo.core.thread, fps = T.FIELDS_PER_SOURCE, flagIdx = T.FIELD.flags;
+    var floats = snapshot.floats, max = this.maxSources, ems = this.emitters;
+
+    var MED = Echo.core.medium, med = this.medium, amt = this.mediumAmount;
+    snapshot.beginWrite();                                //→ odd seq (SAB); no-op (local)
+    for(var s = 0; s < max; s++) floats[s * fps + flagIdx] = 0;   //mark all inactive
+    for(var i = 0; i < ems.length; i++){
+      var e = ems[i];
+      if(e.id < 0 || e.id >= max) continue;              //out-of-range id ⇒ skip
+      var base = e.id * fps;
+      e.toSlot(floats, base, this.listener, this.env);
+      if(med && MED && MED.applySlot) MED.applySlot(floats, base, med, amt); //global percept
+    }
+    snapshot.endWrite(max);                               //→ even seq + publish count
+    return max;
+  };
+
+  //Drain the discrete-event ring (spawn/free/trigger/listener/medium) into caller
+  //handlers. Param STATE rides the seqlock above; this is for things that must not be
+  //coalesced. handlers is keyed by opcode name: { spawnSource, freeSource, triggerOneshot,
+  //setMedium, setListener }. Returns the number of events dispatched.
+  PhysicsResolver.prototype.drainEvents = function(ring, handlers){
+    var OP = Echo.core.thread.OP, n = 0;
+    ring.drain(function(rec){
+      n++;
+      switch(rec[0]){
+        case OP.SPAWN_SOURCE:    if(handlers.spawnSource)    handlers.spawnSource(rec[1], rec[2], rec[3]); break;
+        case OP.FREE_SOURCE:     if(handlers.freeSource)     handlers.freeSource(rec[1]); break;
+        case OP.TRIGGER_ONESHOT: if(handlers.triggerOneshot) handlers.triggerOneshot(rec[1], rec[2]); break;
+        case OP.SET_MEDIUM:      if(handlers.setMedium)      handlers.setMedium(rec[1]); break;
+        case OP.SET_LISTENER:    if(handlers.setListener)    handlers.setListener(rec); break;
+        default: n--; break;                              //NOOP / unknown
+      }
+    });
+    return n;
+  };
+
+  W.PhysicsResolver = PhysicsResolver;
+})(Echo.core.worker);
+
+if(typeof module !== 'undefined' && module.exports){
+  module.exports = Echo.core.worker;
+}

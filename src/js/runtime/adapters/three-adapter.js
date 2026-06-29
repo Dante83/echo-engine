@@ -1,0 +1,164 @@
+//runtime/adapters/three-adapter — the per-frame bridge from a scene to the Engine.
+//
+//Despite the name it is framework-AGNOSTIC and duck-typed: it accepts any "listener
+//object" exposing a world position + orientation (a THREE.Camera, an A-Frame entity's
+//object3D, or a plain {position, forward, up}), and any emitter manifest entries. It owns
+//the per-frame loop:
+//   1. push the listener pose into the Engine,
+//   2. diff the streamer's in-range emitter set against what's live (spawn new / free gone),
+//   3. resolve every live emitter into the frozen param snapshot and call engine.update().
+//
+//Coordinate convention (see emitters/Emitter header): the AudioListener sits at the ORIGIN
+//carrying the world orientation, and emitters emit positions TRANSLATED to the listener but
+//in world axes — so HRTF rotation is handled by the AudioListener and the adapter only
+//tracks the listener's world position to translate against. No THREE import; if the object
+//offers getWorldPosition/getWorldDirection we use them, otherwise we read fields directly.
+
+Echo.runtime = Echo.runtime || {};
+Echo.runtime.adapters = Echo.runtime.adapters || {};
+
+(function(A){
+
+  function SceneAdapter(opts){
+    opts = opts || {};
+    this.engine = opts.engine;
+    this.streamer = opts.streamer || null;
+    this.ecotope = opts.ecotope || null;
+    this.envProvider = opts.envProvider || null; //(listenerPos) → {air, material, biome}
+    var T = Echo.core.thread;
+    this.maxSources = opts.maxSources || (this.engine && this.engine.pool ? this.engine.pool.capacity : 24);
+    this.floats = new Float32Array(this.maxSources * T.FIELDS_PER_SOURCE);
+
+    this.listenerPos = { x: 0, y: 0, z: 0 };
+    this.live = Object.create(null);  //manifestId → { id (slot), emitter, entry }
+    this.extraEmitters = [];          //hand-placed (echo-emitter) entries, positions live
+    this.oneShots = [];               //ecotope transients: { id, emitter, age, ttl }
+    this.freeIds = [];
+    for(var i = this.maxSources - 1; i >= 0; i--) this.freeIds.push(i);
+  }
+
+  //--- emitter factory from a manifest entry ---------------------------------
+  SceneAdapter.prototype.buildEmitter = function(entry){
+    //Delegates to the shared emitter factory so the adapter, the physics Worker, and
+    //soundscape.json load all reconstruct emitters identically. id is assigned by the
+    //caller after build (sync() sets it from the slot), so force -1 here.
+    var em = Echo.core.emitters.fromEntry(entry);
+    em.id = -1;
+    return em;
+  };
+
+  //--- listener pose (duck-typed) --------------------------------------------
+  SceneAdapter.prototype.setListenerFromObject = function(obj){
+    var pos = readWorldPos(obj), fwd = readForward(obj), up = readUp(obj);
+    this.listenerPos = pos;
+    this.engine.setListener({ x: 0, y: 0, z: 0 },
+      { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z });
+  };
+
+  //--- spawn/free diff against the active set --------------------------------
+  SceneAdapter.prototype.sync = function(activeEntries){
+    var nowSet = Object.create(null), i;
+    for(i = 0; i < activeEntries.length; i++){
+      var entry = activeEntries[i], key = entry.id;
+      nowSet[key] = true;
+      if(this.live[key]) continue;             //already live
+      var id = this.freeIds.pop();
+      if(id == null) continue;                 //voice budget exhausted
+      var em = this.buildEmitter(entry); em.id = id;
+      var buf = entry.assetId != null && this.streamer ? this.streamer.cache.get(entry.assetId) : null;
+      if(entry.assetId != null && !buf){ this.freeIds.push(id); continue; } //asset still loading
+      if(buf) this.engine.spawn(id, buf, { loop: !!entry.loop, playbackRate: entry.playbackRate || 1 });
+      this.live[key] = { id: id, emitter: em, entry: entry };
+    }
+    //Free emitters that left the active set.
+    for(var k in this.live){
+      if(nowSet[k]) continue;
+      this.engine.free(this.live[k].id);
+      this.freeIds.push(this.live[k].id);
+      delete this.live[k];
+    }
+  };
+
+  //--- ecotope transients (optional) -----------------------------------------
+  SceneAdapter.prototype.tickEcotope = function(dt, biome, assetResolver){
+    if(!this.ecotope) return;
+    this.ecotope.setLiveCount(this.oneShots.length);
+    var spawns = this.ecotope.tick(dt, { biome: biome, listener: { position: this.listenerPos } });
+    for(var s = 0; s < spawns.length; s++){
+      var id = this.freeIds.pop(); if(id == null) break;
+      var sp = spawns[s];
+      var buf = assetResolver ? assetResolver(sp.assetId) : null;
+      if(!buf){ this.freeIds.push(id); continue; }
+      var EM = Echo.core.emitters;
+      var em = new EM.PointEmitter({ id: id, position: sp.position, volume: sp.volume, playbackRate: sp.playbackRate, refDistance: 1 });
+      this.engine.spawn(id, buf, { playbackRate: sp.playbackRate });
+      this.oneShots.push({ id: id, emitter: em, age: 0, ttl: (buf.duration || 0.6) + 0.05 });
+    }
+  };
+
+  //--- the frame -------------------------------------------------------------
+  SceneAdapter.prototype.update = function(dt, listenerObj, opts){
+    opts = opts || {};
+    if(listenerObj) this.setListenerFromObject(listenerObj);
+    var env = this.envProvider ? this.envProvider(this.listenerPos) : { air: Echo.core.medium.DEFAULTS };
+
+    var active = this.streamer ? this.streamer.update(this.listenerPos) : [];
+    if(opts.emitters) active = active.concat(opts.emitters);
+    if(this.extraEmitters.length) active = active.concat(this.extraEmitters);
+    this.sync(active);
+
+    if(this.ecotope) this.tickEcotope(dt, env.biome, opts.ecotopeAsset);
+
+    //Resolve every live emitter + one-shot into its slot; age out finished one-shots.
+    var num = 0, T = Echo.core.thread, fps = T.FIELDS_PER_SOURCE, listener = { position: this.listenerPos };
+    for(var k in this.live){
+      var L = this.live[k];
+      //Refresh position from the (possibly moving) entry each frame — static manifest
+      //emitters are unchanged; hand-placed/attached entries track their entity.
+      if(L.entry && L.entry.position && L.emitter.position){
+        L.emitter.position.x = L.entry.position[0];
+        L.emitter.position.y = L.entry.position[1];
+        L.emitter.position.z = L.entry.position[2];
+      }
+      L.emitter.toSlot(this.floats, L.id * fps, listener, env);
+      if(L.id + 1 > num) num = L.id + 1;
+    }
+    var kept = [];
+    for(var i = 0; i < this.oneShots.length; i++){
+      var o = this.oneShots[i]; o.age += dt;
+      if(o.age >= o.ttl){ this.engine.free(o.id); this.freeIds.push(o.id); continue; }
+      o.emitter.toSlot(this.floats, o.id * fps, listener, env);
+      if(o.id + 1 > num) num = o.id + 1;
+      kept.push(o);
+    }
+    this.oneShots = kept;
+
+    this.engine.update(this.floats, num);
+    return num;
+  };
+
+  //--- duck-typed pose readers ----------------------------------------------
+  var _v = { x: 0, y: 0, z: 0 };
+  function readWorldPos(obj){
+    if(!obj) return { x: 0, y: 0, z: 0 };
+    if(typeof obj.getWorldPosition === 'function'){ var t = obj.getWorldPosition(_v); return { x: t.x, y: t.y, z: t.z }; }
+    if(obj.position) return { x: obj.position.x, y: obj.position.y, z: obj.position.z };
+    return { x: obj.x || 0, y: obj.y || 0, z: obj.z || 0 };
+  }
+  function readForward(obj){
+    if(obj && typeof obj.getWorldDirection === 'function'){ var t = obj.getWorldDirection(_v); return norm({ x: t.x, y: t.y, z: t.z }); }
+    if(obj && obj.forward) return norm(obj.forward);
+    return { x: 0, y: 0, z: -1 };
+  }
+  function readUp(obj){
+    if(obj && obj.up) return norm({ x: obj.up.x, y: obj.up.y, z: obj.up.z });
+    return { x: 0, y: 1, z: 0 };
+  }
+  function norm(v){ var m = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z) || 1; return { x: v.x / m, y: v.y / m, z: v.z / m }; }
+
+  A.SceneAdapter = SceneAdapter;
+})(Echo.runtime.adapters);
+
+if(typeof module !== 'undefined' && module.exports){
+  module.exports = Echo.runtime.adapters;
+}

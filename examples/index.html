@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>echo-engine · spatializer demo</title>
+<style>
+  :root { --bg:#0b0f14; --fg:#cfe3f0; --dim:#5e7488; --accent:#49d0c5; --warn:#e0a458; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 ui-monospace,Menlo,Consolas,monospace; background:var(--bg); color:var(--fg);
+         display:flex; flex-direction:column; align-items:center; gap:18px; padding:24px; }
+  h1 { font-size:16px; font-weight:600; letter-spacing:.5px; margin:0; }
+  h1 span { color:var(--dim); font-weight:400; }
+  #radar { background:#070a0e; border:1px solid #1c2530; border-radius:8px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; }
+  button { font:inherit; color:var(--fg); background:#16202b; border:1px solid #283543; border-radius:6px;
+           padding:8px 14px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.on { background:var(--accent); color:#06201d; border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  #hud { display:grid; grid-template-columns:auto auto; gap:2px 16px; color:var(--dim);
+         border:1px solid #1c2530; border-radius:8px; padding:12px 16px; min-width:320px; }
+  #hud b { color:var(--fg); font-weight:600; }
+  .note { color:var(--dim); max-width:560px; text-align:center; }
+  .warn { color:var(--warn); }
+</style>
+</head>
+<body>
+  <h1>echo-engine <span>· framework-agnostic spatializer · headphones recommended</span></h1>
+  <canvas id="radar" width="360" height="360"></canvas>
+  <div class="row">
+    <button id="start">▶ start audio</button>
+    <button id="orbit" class="on" disabled>orbiting beacon</button>
+    <button id="underwater" disabled>underwater</button>
+    <button id="ecotope" disabled>ecotope (forest)</button>
+  </div>
+  <div id="hud">
+    <span>transport path</span><b id="hud-transport">—</b>
+    <span>param frames applied</span><b id="hud-frames">0</b>
+    <span>active voices</span><b id="hud-voices">0</b>
+    <span>beacon distance</span><b id="hud-dist">—</b>
+    <span>beacon LPF cutoff</span><b id="hud-lpf">—</b>
+    <span>medium</span><b id="hud-medium">air</b>
+    <span>ecotope spawns</span><b id="hud-spawns">0</b>
+  </div>
+  <p class="note">A point source orbits you, driven through the <i>full</i> pipeline:
+    <b>ThreadedEngine → physics Worker → AudioWorklet → native HRTF graph</b>, with emitters
+    authored as descriptors and resolved off the main thread. Toggle the underwater preset
+    (muffle + spatial collapse) or the ecotope rules engine (scattered forest one-shots).
+    The HUD's <i>transport path</i> shows which tier was selected and <i>param frames</i>
+    proves it's live. <span class="warn">Without cross-origin isolation it degrades automatically
+    to the non-SAB Worker or main-thread path — the recipe to unlock SAB is in
+    src/js/runtime/coop-coep/.</span></p>
+
+  <!-- coi-serviceworker unlocks SharedArrayBuffer on this static host: it registers itself
+       and reloads once so the page becomes cross-origin isolated. Must load FIRST. Harmless
+       (and a no-op) when the server already sets COOP/COEP headers. -->
+  <script src="./coi-serviceworker.js"></script>
+  <!-- Plain &lt;script&gt; load, exactly like the sibling packages. Build with src/python/make-combined.py -->
+  <script src="../dist/echo-engine.v0.1.0.js"></script>
+  <script src="./demo.js"></script>
+</body>
+</html>

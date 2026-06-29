@@ -1,0 +1,145 @@
+import os, re
+
+#Concatenate echo-engine's core + runtime source into a single dist bundle
+#consumable via <script src="dist/echo-engine.vX.Y.Z.js"></script>.
+#Adapted from a-faraway-land/src/python/make-combined.py (itself from A-Starry-Sky);
+#terser/minification stripped for v0.1 — re-add in a polish phase.
+#
+#Load order matters:
+#  Echo.js MUST be first — it defines the global `Echo` the rest attaches to.
+#  core/* attach engine modules to Echo.core; runtime/* register A-Frame
+#  components/adapters that may reference Echo.core symbols at construct time.
+#
+#Files that don't exist yet are skipped with a warning, so partial/in-progress
+#builds still produce a runnable bundle during development.
+
+OUTPUT_DIR = '../../dist/'
+OUTPUT_FILENAME = 'echo-engine.v0.1.0.js'
+
+#Explicit, dependency-ordered file list (paths relative to ../js/).
+JS_FILES = [
+    'Echo.js',
+    'core/version.js',
+
+    #Phase 0 — thread spine: schema first (the frozen param-block contract), then
+    #the SAB ring buffer, then the transport that wraps SAB-or-MessagePort, then env.
+    'core/thread/schema.js',
+    'core/thread/RingBuffer.js',
+    'core/thread/ParamTransport.js',
+    'core/thread/env.js',
+
+    #Phase 1 — spatializer: math helpers → per-source chain → reverb bus → voice pool
+    #→ the Engine facade that ties them together.
+    'core/spatializer/audio-math.js',
+    'core/spatializer/SourceVoice.js',
+    'core/spatializer/ReverbBus.js',
+    'core/spatializer/VoicePool.js',
+    'core/spatializer/Engine.js',
+
+    #Phase 2 — medium/material (core implemented, table-driven).
+    'core/medium/air-absorption.js',
+    'core/medium/material-absorption.js',
+    'core/medium/underwater.js',
+
+    #Phase 3 — emitter taxonomy (point deep; others stubbed behind frozen interfaces).
+    'core/emitters/Emitter.js',
+    'core/emitters/PointEmitter.js',
+    'core/emitters/ConeEmitter.js',
+    'core/emitters/AreaEmitter.js',
+    'core/emitters/LineEmitter.js',
+    'core/emitters/ListenerAttachedEmitter.js',
+
+    #Phase 5 — procedural ecotope rules engine (early slice).
+    'core/ecotope/EcotopeEngine.js',
+
+    #Phase 4 — baked acoustics (contracts only in v0.1).
+    'core/bake/probe-contract.js',
+
+    #Thread fast-path — the PURE halves (producer resolve + consumer read), bundled so
+    #they run on the main thread (fallback) and are unit-testable. The standalone Worker /
+    #Worklet ENTRIES that wrap them are in STANDALONE_FILES below (separate global scopes).
+    'core/worker/PhysicsResolver.js',
+    'core/worklet/SnapshotReader.js',
+
+    #Runtime adapters — A-Frame `a-sound` component + streaming. Guarded for AFRAME.
+    'runtime/adapters/three-adapter.js',
+    'runtime/adapters/a-sound.js',
+    'runtime/streaming/SoundscapeStreamer.js',
+    #Host that orchestrates the Worker + Worklet + native Engine (browser-only glue).
+    'runtime/ThreadedEngine.js',
+]
+
+#NOTE: the AudioWorkletProcessor (core/worklet/echo-processor.js) and the physics
+#Worker (core/worker/physics-worker.js) are NOT bundled here — they are loaded as
+#separate files by addModule()/new Worker(). They ship to dist/ verbatim (see
+#copy step below) because a worklet/worker cannot share the page's global scope.
+STANDALONE_FILES = [
+    'core/worklet/echo-processor.js',
+    'core/worker/physics-worker.js',
+]
+
+#The COOP/COEP service worker is also standalone (loaded as a SW, never bundled), but it
+#must be served at or above the consuming page's path to control it. Copy it both to dist/
+#(for apps that serve dist/ at their root) and to examples/ (so the demo, served from the
+#repo root at /examples/, can register it within its own scope). (src_rel, [dest_dirs]).
+EXTRA_COPIES = [
+    ('runtime/coop-coep/coi-serviceworker.js', ['../../dist', '../../examples']),
+]
+
+
+def main():
+    #Anchor all paths to this script's location, not the caller's CWD, so the build
+    #works from anywhere (repo root, src/python, an IDE run config, …).
+    here = os.path.dirname(os.path.abspath(__file__))
+    js_dir = os.path.join(here, '../js') + '/'
+    out_dir = os.path.join(here, OUTPUT_DIR)
+    out_path = os.path.abspath(os.path.join(out_dir, OUTPUT_FILENAME))
+    os.makedirs(os.path.abspath(out_dir), exist_ok=True)
+
+    #Strip any Node-only `if(typeof exports ...)` export blocks (the dual-env shim
+    #core files use for headless testing) so the browser bundle stays clean.
+    export_block = re.compile(r"(if\s*\(\s*typeof\s+(module|exports)\b.*?\n\})", re.DOTALL)
+
+    blocks, missing = [], []
+    for rel in JS_FILES:
+        path = os.path.join(js_dir, rel)
+        if not os.path.exists(path):
+            missing.append(rel)
+            continue
+        with open(path, 'r') as f:
+            blocks.append(re.sub(export_block, '', f.read()))
+
+    with open(out_path, 'w') as w:
+        w.write('\n'.join(blocks))
+
+    print('Combined file written: ' + out_path)
+    if missing:
+        print('  (skipped %d not-yet-created file(s): %s)' % (len(missing), ', '.join(missing)))
+
+    #Copy standalone worklet/worker files verbatim to dist/ (no concat).
+    for rel in STANDALONE_FILES:
+        src = os.path.join(js_dir, rel)
+        if not os.path.exists(src):
+            continue
+        dst = os.path.abspath(os.path.join(out_dir, os.path.basename(rel)))
+        with open(src, 'r') as r, open(dst, 'w') as w:
+            w.write(r.read())
+        print('Copied standalone: ' + dst)
+
+    #Copy any extra standalone files to one-or-more destinations (anchored to here).
+    for rel, dests in EXTRA_COPIES:
+        src = os.path.join(js_dir, rel)
+        if not os.path.exists(src):
+            continue
+        with open(src, 'r') as r:
+            data = r.read()
+        for d in dests:
+            dst = os.path.abspath(os.path.join(here, d, os.path.basename(rel)))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, 'w') as w:
+                w.write(data)
+            print('Copied extra: ' + dst)
+
+
+if __name__ == '__main__':
+    main()

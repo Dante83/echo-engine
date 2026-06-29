@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Build caches (Vite dev server, etc.) — NOT dist/, that ships.
+.vite/
+.vite-temp/
+
+# Python bytecode (from running src/python/* scripts)
+__pycache__/
+*.pyc
+*.pyo
+
+# Python venv (created by tests/ + src/python/*.sh wrappers on first run)
+venv/
+src/python/venv/
+tests/**/venv/
+
+# Emscripten / WASM build intermediates (cpp bake tool, when added)
+src/cpp/build/
+
+# Generated golden audio buffers are tracked deliberately; raw imported audio
+# with unclear licensing is not — drop CC0 content only.
+examples/assets/imported/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
+*.swp
+.idea/
+.vscode/
+
+# Local Claude Code settings (machine-specific permission allowlist; not shared).
+# A shared .claude/settings.json, if ever added, is intentionally NOT ignored.
+.claude/settings.local.json
+
+# Local-only stash for reference material (the research PDF, scratch notes) — kept out
+# of git to avoid large binaries in history.
+for_claub/

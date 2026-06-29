@@ -1,0 +1,12 @@
+{
+  "name": "test-echo-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Headless test harness for echo-engine: pure-Node thread-spine tests + OfflineAudioContext DSP tests (node-web-audio-api).",
+  "scripts": {
+    "test": "node node/thread.test.js && node node/thread2.test.js && node node/skeletons.test.js && node node/runtime.test.js && node node/dsp.test.js"
+  },
+  "devDependencies": {
+    "node-web-audio-api": "^1.0.4"
+  }
+}
