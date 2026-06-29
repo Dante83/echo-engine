@@ -67,23 +67,34 @@ The build is path-anchored, so it runs from anywhere (repo root or `src/python/`
 
 ## Run the demo
 
-The demo is static — serve the repo root and open `examples/`:
-
-```bash
-python3 -m http.server 8080                  # then open http://localhost:8080/examples/
-```
-
 A point source orbits the listener, driven through the **full threaded pipeline**
 (`ThreadedEngine` → physics Worker → AudioWorklet → native HRTF graph; no assets). Toggle
 the underwater preset and the forest ecotope. The HUD's *transport path* shows which tier
 was selected and *param frames* proves the pipeline is live. Headphones recommended.
 
-`examples/` bundles `coi-serviceworker.js`, which makes this static host cross-origin
-isolated so the demo can use `SharedArrayBuffer` (it registers itself and reloads once). On
-the first load you'll see `SAB ready`, then after the auto-reload the path becomes
-`SAB + worker + worklet`. Without it (or on a host that blocks service workers) the demo
-degrades automatically to the non-SAB Worker or the main-thread path — same audio, lower
-tier. See `src/js/runtime/coop-coep/README.md` for the production header recipe.
+**To exercise the SharedArrayBuffer fast path** (recommended) use the bundled dev server,
+which serves the repo cross-origin isolated via real COOP/COEP headers:
+
+```bash
+python3 src/python/serve.py 8001             # then open http://127.0.0.1:8001/examples/
+```
+
+The HUD should read `SAB + worker + worklet`. This is deterministic and avoids the
+service-worker quirks that block Workers under SW-synthesized COEP in some browsers
+(notably Firefox).
+
+**Plain static hosting** also works — serve the repo any way you like:
+
+```bash
+python3 -m http.server 8080                  # then open http://localhost:8080/examples/
+```
+
+Here `examples/coi-serviceworker.js` tries to upgrade the page to cross-origin isolation on
+its own (it registers a service worker and reloads once). Where that succeeds you get the
+SAB path; where it doesn't, the demo **degrades automatically** to the non-SAB Worker or the
+main-thread path — same audio, lower tier. (If you switch from `coi-serviceworker.js` to
+`serve.py` on the *same* port, unregister the old service worker first, or just use a fresh
+port.) See `src/js/runtime/coop-coep/README.md` for the full header recipe.
 
 ## Test
 

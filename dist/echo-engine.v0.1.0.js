@@ -2454,10 +2454,33 @@ Echo.runtime = Echo.runtime || {};
     this.frames = 0;           //count of param frames applied (liveness / verification)
     this._raf = null;
     this._running = false;
+    this._fellBack = false;
+    this.onFrame = opts.onFrame || null;   //per-frame hook, clocked by the param producer
+
+    //Last driver state, cached so a fallback (worker → main thread) resumes seamlessly.
+    this._lastEmitters = null;
+    this._lastListenerPos = { x: 0, y: 0, z: 0 };
+    this._lastOrient = null;
+    this._lastMedium = null;   //{ name, amount }
+    this._lastEnv = null;
   }
 
-  //Single place every path funnels through to push a frame at the native graph.
-  ThreadedEngine.prototype._apply = function(floats, num){ this.frames++; this.engine.update(floats, num); };
+  //Single place every path funnels through to push a frame at the native graph. Also fires
+  //the optional onFrame hook — a callback clocked by whatever drives params (the Worklet /
+  //Worker on the threaded paths), so callers can update source motion at audio cadence
+  //*without* relying on requestAnimationFrame, which the browser throttles to ~1 Hz in a
+  //backgrounded tab. (rAF should drive visuals only.)
+  ThreadedEngine.prototype._apply = function(floats, num){
+    this.frames++;
+    this.engine.update(floats, num);
+    if(this.onFrame){
+      try { this.onFrame(this); }
+      catch(e){ if(typeof console !== 'undefined') console.error('[echo] onFrame threw:', e); }
+    }
+  };
+
+  //Register a per-frame callback (fn(threadedEngine)). Pass null to clear.
+  ThreadedEngine.prototype.setFrameCallback = function(fn){ this.onFrame = fn || null; return this; };
 
   ThreadedEngine.create = function(ctx, opts){ return new ThreadedEngine(ctx, opts); };
 
@@ -2470,12 +2493,21 @@ Echo.runtime = Echo.runtime || {};
     if(this.useWorker){
       this.worker = new Worker(this.opts.workerUrl);
       this.worker.onmessage = function(e){
-        if(e.data && e.data.cmd === 'frame') self._apply(e.data.floats, e.data.num);
+        var d = e.data; if(!d) return;
+        if(d.cmd === 'frame'){ self._apply(d.floats, d.num); return; }
+        if(d.cmd === 'worker-ready'){ if(typeof console !== 'undefined') console.info('[echo] physics worker ready (' + d.mode + ')'); return; }
+        if(d.cmd === 'worker-error'){
+          if(typeof console !== 'undefined') console.error('[echo] physics worker reported:', d.message, d.stack || '');
+          self._fallbackToMainThread('worker reported: ' + d.message);
+          return;
+        }
       };
-      //Surface worker failures — otherwise a throw during init (bad bundleUrl, COEP block)
-      //just yields silence with nothing in the console, which is impossible to diagnose.
+      //The outer error event is opaque (Firefox blanks the message), so we mainly rely on
+      //the worker-error message above; this catches the case where the worker SCRIPT itself
+      //fails to load (before any of our code runs).
       this.worker.onerror = function(e){
-        if(typeof console !== 'undefined') console.error('[echo] physics worker error:', (e && e.message) || e, e && e.filename);
+        if(typeof console !== 'undefined') console.error('[echo] physics worker error event:', (e && e.message) || '(no message — worker script likely failed to load)', e && e.filename);
+        self._fallbackToMainThread('worker error event');
       };
       this.worker.onmessageerror = function(e){
         if(typeof console !== 'undefined') console.error('[echo] physics worker message error:', e);
@@ -2533,9 +2565,11 @@ Echo.runtime = Echo.runtime || {};
   //worklet or a non-SAB worker pushes frames to us, this loop isn't needed at all.
   ThreadedEngine.prototype._loop = function(){
     var self = this;
+    if(self._loopActive) return;               //already running — don't double-schedule
     if(!self.resolver && !self.reader) return; //frames arrive via port/postMessage
+    self._loopActive = true;
     function frame(){
-      if(!self._running) return;
+      if(!self._running){ self._loopActive = false; return; }
       if(self.resolver){
         //Single-thread: we wrote it, so read the buffer we just wrote directly (no seqlock
         //needed — there's no other writer). LocalSnapshot.read() would return _latest,
@@ -2553,8 +2587,31 @@ Echo.runtime = Echo.runtime || {};
     frame();
   };
 
+  //Tear down the threaded producers/consumers and resolve on the main thread instead. Used
+  //when the physics Worker fails (e.g. importScripts blocked by COEP). Re-applies the cached
+  //driver state so audio resumes without the caller doing anything. Idempotent.
+  ThreadedEngine.prototype._fallbackToMainThread = function(reason){
+    if(this._fellBack || this.resolver) return;
+    this._fellBack = true;
+    if(typeof console !== 'undefined') console.warn('[echo] falling back to main-thread resolve (' + (reason || '') + ')');
+
+    if(this.worker){ try { this.worker.terminate(); } catch(e){} this.worker = null; }
+    if(this.node){ try { this.node.disconnect(); } catch(e){} this.node = null; }
+    this.reader = null;
+
+    this.resolver = new Echo.core.worker.PhysicsResolver({ maxSources: this.maxSources });
+    this.resolver.setListener(this._lastListenerPos);
+    if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
+    if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
+    if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
+    if(this._lastOrient) this.engine.setListener({ x: 0, y: 0, z: 0 }, this._lastOrient);
+    this._loop();
+    return this;
+  };
+
   //--- driver API (same surface regardless of path) --------------------------
   ThreadedEngine.prototype.setEmitters = function(descriptors){
+    this._lastEmitters = descriptors;
     if(this.worker) this.worker.postMessage({ cmd: 'emitters', emitters: descriptors });
     else if(this.resolver) this.resolver.setEmitters(descriptors);
     return this;
@@ -2563,6 +2620,7 @@ Echo.runtime = Echo.runtime || {};
   //Listener: orientation goes to the native AudioListener (HRTF rotation), position goes
   //to the producer for translating emitters into listener-local space (origin convention).
   ThreadedEngine.prototype.setListener = function(worldPos, orient){
+    this._lastListenerPos = worldPos; if(orient) this._lastOrient = orient;
     this.engine.setListener({ x: 0, y: 0, z: 0 }, orient);
     if(this.worker) this.worker.postMessage({ cmd: 'listener', position: [worldPos.x, worldPos.y, worldPos.z] });
     else if(this.resolver) this.resolver.setListener(worldPos);
@@ -2570,6 +2628,7 @@ Echo.runtime = Echo.runtime || {};
   };
 
   ThreadedEngine.prototype.setEnv = function(env){
+    this._lastEnv = env;
     if(this.worker) this.worker.postMessage({ cmd: 'env', env: env });
     else if(this.resolver) this.resolver.setEnv(env);
     return this;
@@ -2578,6 +2637,7 @@ Echo.runtime = Echo.runtime || {};
   //Global medium percept (e.g. underwater). `presetName` is a key on Echo.core.medium
   //('UNDERWATER') so it survives the thread boundary as a string; null clears to air.
   ThreadedEngine.prototype.setMedium = function(presetName, amount){
+    this._lastMedium = { name: presetName, amount: amount };
     if(this.worker) this.worker.postMessage({ cmd: 'medium', preset: presetName, amount: amount });
     else if(this.resolver) this.resolver.setMedium(presetName ? Echo.core.medium[presetName] : null, amount);
     return this;

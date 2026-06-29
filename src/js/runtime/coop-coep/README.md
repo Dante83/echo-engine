@@ -18,8 +18,17 @@ the top performance tier.
 ## Three ways to get there (in order of preference)
 
 ### 1. Set the headers at your server — *do this if you can*
-The correct, robust fix. No client code, no extra reload, works for every resource.
-Examples:
+The correct, robust fix. No client code, no extra reload, works for every resource — and
+notably it's the only path that reliably loads **Workers** under isolation in Firefox (the
+service-worker approach below can block them).
+
+For local dev this repo ships a ready-made server that does exactly this:
+
+```bash
+python3 src/python/serve.py 8001        # cross-origin isolated; open /examples/ on it
+```
+
+Other examples:
 
 - **Nginx**
   ```nginx

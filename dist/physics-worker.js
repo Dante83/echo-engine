@@ -19,6 +19,13 @@
 (function(){
   var transport = null, resolver = null, timer = null, mode = 'local';
 
+  //Report the REAL reason for any uncaught worker error back to the host. The host's
+  //Worker.onerror sees only an opaque "error" event (Firefox blanks the message for
+  //security), so without this a failure here is undiagnosable.
+  self.onerror = function(message, source, lineno, colno, error){
+    try { self.postMessage({ cmd: 'worker-error', message: (error && error.message) || String(message), source: source, lineno: lineno }); } catch(e){}
+  };
+
   function tick(){
     if(!resolver || !transport) return;
     if(transport.ring) {
@@ -33,7 +40,14 @@
     var msg = e.data || {};
     switch(msg.cmd){
       case 'init':
-        importScripts(msg.bundleUrl);                  //brings in self.Echo
+        try {
+          importScripts(msg.bundleUrl);                //brings in self.Echo
+        } catch(err){
+          //Most likely cause under cross-origin isolation: the bundle fetch was blocked by
+          //COEP (no CORP header) when importScripts bypassed the page's service worker.
+          self.postMessage({ cmd: 'worker-error', message: 'importScripts(' + msg.bundleUrl + ') failed: ' + (err && err.message || err), stack: err && err.stack });
+          return;
+        }
         var T = Echo.core.thread;
         mode = msg.mode || 'local';
         if(mode === 'sab'){
@@ -51,6 +65,7 @@
         resolver = new Echo.core.worker.PhysicsResolver({ maxSources: msg.maxSources });
         clearInterval(timer);
         timer = setInterval(tick, msg.intervalMs || 16); //~60 Hz physics; audio reads faster
+        self.postMessage({ cmd: 'worker-ready', mode: mode });
         break;
 
       case 'emitters': if(resolver) resolver.setEmitters(msg.emitters || []); break;
