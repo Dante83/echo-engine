@@ -27,7 +27,7 @@
   var beacon = { kind: 'point', id: 0, position: [8, 0, 0], volume: 1.2, refDistance: 3, loop: true };
   var beaconPos = { x: 8, y: 0, z: 0 };
   var oneShots = [], freeIds = [], spawnCount = 0;
-  var underwater = false, ecotopeOn = false;
+  var underwater = false, ecotopeOn = false, orbiting = true;
   var lastAudioT = 0;   //ctx.currentTime at the previous audioTick (for dt)
 
   var $ = function(id){ return document.getElementById(id); };
@@ -144,10 +144,14 @@
     //Beacon traces a 3D path around the listener, not a flat circle: the radius pulses
     //(near↔far → strong distance cue) and it bobs up and down (elevation). Movement +
     //changing distance + reverb together is what sells "out there in space" over headphones.
-    var radius = 7 + 3 * Math.sin(tsec * 0.37);          //~4 m .. ~10 m
-    beaconPos.x = beacon.position[0] = Math.cos(tsec * 0.6) * radius;
-    beaconPos.z = beacon.position[2] = Math.sin(tsec * 0.6) * radius;
-    beaconPos.y = beacon.position[1] = Math.sin(tsec * 0.8) * 3;   //rise/fall ±3 m
+    //Toggling "orbiting" off freezes it in place (a fixed source is the cleaner A/B for
+    //judging the underwater/LPF changes).
+    if(orbiting){
+      var radius = 7 + 3 * Math.sin(tsec * 0.37);        //~4 m .. ~10 m
+      beaconPos.x = beacon.position[0] = Math.cos(tsec * 0.6) * radius;
+      beaconPos.z = beacon.position[2] = Math.sin(tsec * 0.6) * radius;
+      beaconPos.y = beacon.position[1] = Math.sin(tsec * 0.8) * 3; //rise/fall ±3 m
+    }
 
     //Ecotope: spawn + age one-shots (rules engine runs main-thread; audio is threaded).
     if(ecotopeOn){
@@ -219,6 +223,9 @@
 
   //--- wiring ----------------------------------------------------------------
   $('start').addEventListener('click', start);
+  $('orbit').addEventListener('click', function(){
+    orbiting = !orbiting; this.classList.toggle('on', orbiting);
+  });
   $('underwater').addEventListener('click', function(){
     underwater = !underwater; this.classList.toggle('on', underwater);
     threaded.setMedium(underwater ? 'UNDERWATER' : null, 1);

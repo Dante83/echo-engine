@@ -46,6 +46,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.active = false;
     this.sourceId = -1;
     this._lastGain = 0;                   //for voice-stealing "steal the quietest"
+    this._spawnedAt = -Infinity;          //play() timestamp (spawn-grace, see Engine.update)
+    this._confirmed = false;              //slot has been seen ACTIVE at least once
   }
 
   //Start playback of `buffer`. Re-creates the one-shot BufferSource.
@@ -62,6 +64,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     src.onended = function(){ if(self.source === src){ self.active = false; } };
     this.source = src;
     this.active = true;
+    this._spawnedAt = this.ctx.currentTime;
+    this._confirmed = false;
     return this;
   };
 
@@ -71,8 +75,10 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     var g = floats[base + f.gain];
     this.gain.gain.setTargetAtTime(g, t, tau);
     this._lastGain = g;
-    this.lpf.frequency.setTargetAtTime(clampHz(floats[base + f.lpfCutoff], 40, 22050), t, tau);
-    this.hpf.frequency.setTargetAtTime(clampHz(floats[base + f.hpfCutoff], 10, 22050), t, tau);
+    //Unset (≤0) cutoffs fall to the NEUTRAL end of each filter: LPF fully open (hi),
+    //HPF fully open (lo) — a zeroed hpfCutoff must never slam the highpass to 22 kHz.
+    this.lpf.frequency.setTargetAtTime(clampHz(floats[base + f.lpfCutoff], 40, 22050, 22050), t, tau);
+    this.hpf.frequency.setTargetAtTime(clampHz(floats[base + f.hpfCutoff], 10, 22050, 10), t, tau);
     this.send.gain.setTargetAtTime(floats[base + f.reverbSend], t, tau);
 
     //Position (listener-local). positionX/Y/Z are AudioParams in modern browsers;
@@ -115,7 +121,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.gain.gain.value = 0;
   };
 
-  function clampHz(v, lo, hi){ if(!(v > 0)) return hi; return v < lo ? lo : (v > hi ? hi : v); }
+  function clampHz(v, lo, hi, unset){ if(!(v > 0)) return unset; return v < lo ? lo : (v > hi ? hi : v); }
 
   S.SourceVoice = SourceVoice;
 })(Echo.core.spatializer);

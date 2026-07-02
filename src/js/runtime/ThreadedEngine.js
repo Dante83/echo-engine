@@ -33,7 +33,10 @@ Echo.runtime = Echo.runtime || {};
     var th = T();
     this.useSAB = (opts.sab !== false) && th.canUseSAB();
     this.useWorker = (opts.worker !== false) && (typeof Worker !== 'undefined') && !!opts.workerUrl;
-    this.useWorklet = this.useSAB && (opts.worklet !== false) && !!(ctx.audioWorklet) && !!opts.processorUrl;
+    //Worklet consumer requires a Worker producer: with no worker the main-thread resolver
+    //already applies every frame it writes, and a worklet reading the same SAB would
+    //double-apply (frames counted twice, onFrame fired twice per frame).
+    this.useWorklet = this.useSAB && this.useWorker && (opts.worklet !== false) && !!(ctx.audioWorklet) && !!opts.processorUrl;
 
     this.transport = th.createTransport({
       maxSources: this.maxSources,
@@ -84,6 +87,7 @@ Echo.runtime = Echo.runtime || {};
     var self = this, th = T();
     if(this._running) return Promise.resolve(this);
     this._running = true;
+    this._fellBack = false; //a restarted engine may fall back again
 
     if(this.useWorker){
       this.worker = new Worker(this.opts.workerUrl);
@@ -175,9 +179,11 @@ Echo.runtime = Echo.runtime || {};
         var n = self.reader.read();
         self._apply(self.reader.frame, n);
       }
-      self._raf = (typeof requestAnimationFrame !== 'undefined')
-        ? requestAnimationFrame(frame)
-        : setTimeout(frame, 16);
+      if(typeof requestAnimationFrame !== 'undefined'){
+        self._raf = requestAnimationFrame(frame); self._rafIsTimeout = false;
+      } else {
+        self._raf = setTimeout(frame, 16); self._rafIsTimeout = true;
+      }
     }
     frame();
   };
@@ -245,10 +251,17 @@ Echo.runtime = Echo.runtime || {};
   ThreadedEngine.prototype.stop = function(){
     this._running = false;
     if(this._raf != null){
-      if(typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this._raf);
-      clearTimeout(this._raf);
+      //Cancel with the scheduler that issued the handle — rAF ids and timeout ids share a
+      //numeric space, so calling both could cancel an unrelated timer.
+      if(this._rafIsTimeout) clearTimeout(this._raf);
+      else if(typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this._raf);
       this._raf = null;
     }
+    //The cancelled frame() never runs its early-exit, so clear the loop guard here or a
+    //later start() would find it stuck true and never reschedule the loop.
+    this._loopActive = false;
+    this.resolver = null;
+    this.reader = null;
     if(this.worker){ this.worker.postMessage({ cmd: 'stop' }); this.worker.terminate(); this.worker = null; }
     if(this.node){ try { this.node.disconnect(); } catch(e){} this.node = null; }
     return this;

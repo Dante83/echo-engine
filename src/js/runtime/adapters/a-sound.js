@@ -95,7 +95,10 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     },
 
     _terrainApi: function(){
-      if(this._api !== undefined) return this._api; //cache (incl. null)
+      //Cache only a FOUND api. land-terrain may initialise after our first tick (A-Frame
+      //components race init), so while it's missing we re-query — caching the null would
+      //permanently disconnect material absorption + biome for the session.
+      if(this._api) return this._api;
       var el = this.el.sceneEl.querySelector(this.data.terrainSelector);
       var comp = el && el.components && el.components['land-terrain'];
       this._api = (comp && comp.api) || null;
@@ -111,9 +114,11 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     tick: function(time, dtMs){
       if(!this.ready) return;
+      //Pass the THREE camera itself: its matrixWorld composes the entity AND camera
+      //transforms, and the adapter's matrix pose reader handles the −Z-forward convention.
+      //(The entity's object3D would also work, but misses any camera-local offset.)
       var cam = this.el.sceneEl.camera;
-      var listenerObj = cam && (cam.el ? cam.el.object3D : cam); //A-Frame camera entity or THREE cam
-      this.adapter.update((dtMs || 16) / 1000, listenerObj, { ecotopeAsset: this._ecotopeAsset.bind(this) });
+      this.adapter.update((dtMs || 16) / 1000, cam || null, { ecotopeAsset: this._ecotopeAsset.bind(this) });
     },
 
     remove: function(){

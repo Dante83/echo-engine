@@ -91,8 +91,8 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     return entries[entries.length - 1];
   };
 
-  EcotopeEngine.prototype._range = function(rng2, def0, def1){
-    if(!rng2) return def0;
+  EcotopeEngine.prototype._range = function(rng2, def){
+    if(!rng2) return def;
     return rng2[0] + this.rng() * (rng2[1] - rng2[0]);
   };
 
@@ -100,15 +100,15 @@ Echo.core.ecotope = Echo.core.ecotope || {};
   EcotopeEngine.prototype._descriptor = function(p, entry, sp, ctx){
     var listener = ctx.listener || { position: { x: 0, y: 0, z: 0 } };
     var lp = listener.position || { x: 0, y: 0, z: 0 };
-    var radius = this._range(sp.scatter, 5, 5);
+    var radius = this._range(sp.scatter, 5);
     var az = this.rng() * Math.PI * 2;
-    var elev = this._range(sp.elevation, 0, 0) * Math.PI / 180;
+    var elev = this._range(sp.elevation, 0) * Math.PI / 180;
     var ce = Math.cos(elev);
     return {
       poolId: p.id,
       assetId: entry.assetId,
-      volume: this._range(entry.volume, 1, 1),
-      playbackRate: this._range(entry.pitch, 1, 1),
+      volume: this._range(entry.volume, 1),
+      playbackRate: this._range(entry.pitch, 1),
       position: {
         x: lp.x + radius * ce * Math.sin(az),
         y: lp.y + radius * Math.sin(elev),

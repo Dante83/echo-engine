@@ -49,7 +49,10 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
   //--- listener pose (duck-typed) --------------------------------------------
   SceneAdapter.prototype.setListenerFromObject = function(obj){
-    var pos = readWorldPos(obj), fwd = readForward(obj), up = readUp(obj);
+    var pose = readPoseMatrix(obj);
+    var pos = pose ? pose.pos : readWorldPos(obj);
+    var fwd = pose ? pose.fwd : readForward(obj);
+    var up  = pose ? pose.up  : readUp(obj);
     this.listenerPos = pos;
     this.engine.setListener({ x: 0, y: 0, z: 0 },
       { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z });
@@ -138,15 +141,29 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   };
 
   //--- duck-typed pose readers ----------------------------------------------
-  var _v = { x: 0, y: 0, z: 0 };
+  //Real THREE/A-Frame objects: read the pose straight off matrixWorld. This sidesteps two
+  //getWorld*() traps — they require a THREE.Vector3 target (a plain {x,y,z} throws), and
+  //Object3D.getWorldDirection returns +Z while cameras/A-Frame entities FACE −Z (only
+  //THREE.Camera overrides it) — and it yields the true rotation-aware up vector, which
+  //Object3D.up (the static lookAt hint) is not. Column-major basis: X=[0,1,2],
+  //Y(up)=[4,5,6], Z=[8,9,10], position=[12,13,14]; forward = −Z basis.
+  function readPoseMatrix(obj){
+    if(!(obj && obj.matrixWorld && obj.matrixWorld.elements)) return null;
+    if(typeof obj.updateWorldMatrix === 'function') obj.updateWorldMatrix(true, false);
+    var m = obj.matrixWorld.elements;
+    return {
+      pos: { x: m[12], y: m[13], z: m[14] },
+      fwd: norm({ x: -m[8], y: -m[9], z: -m[10] }),
+      up:  norm({ x: m[4], y: m[5], z: m[6] })
+    };
+  }
+  //Plain-object fallbacks ({position, forward, up} duck listeners, e.g. tests).
   function readWorldPos(obj){
     if(!obj) return { x: 0, y: 0, z: 0 };
-    if(typeof obj.getWorldPosition === 'function'){ var t = obj.getWorldPosition(_v); return { x: t.x, y: t.y, z: t.z }; }
     if(obj.position) return { x: obj.position.x, y: obj.position.y, z: obj.position.z };
     return { x: obj.x || 0, y: obj.y || 0, z: obj.z || 0 };
   }
   function readForward(obj){
-    if(obj && typeof obj.getWorldDirection === 'function'){ var t = obj.getWorldDirection(_v); return norm({ x: t.x, y: t.y, z: t.z }); }
     if(obj && obj.forward) return norm(obj.forward);
     return { x: 0, y: 0, z: -1 };
   }

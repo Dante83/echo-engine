@@ -137,4 +137,34 @@ test('adapter: extra (hand-placed) emitters resolve and track live position', ()
   approx(ad.live['hand'].emitter.position.x, 9, 1e-9, 'live position tracked the entry');
 });
 
+//--- listener pose from a real (mocked) THREE matrixWorld -------------------
+//THREE column-major basis: X=[0,1,2], Y(up)=[4,5,6], Z=[8,9,10], pos=[12,13,14].
+//Cameras/A-Frame entities FACE −Z, so forward must be the negated Z basis, and up must
+//come from the rotated Y basis — NOT Object3D.up, which is a static lookAt hint.
+test('adapter: matrixWorld pose — forward is −Z basis, up is rotation-aware', () => {
+  const eng = new FakeEngine(8);
+  const ad = new RA.SceneAdapter({ engine: eng, maxSources: 8 });
+
+  //Identity rotation at (3, 1.6, −2): faces −z, up +y, position read from the matrix.
+  ad.setListenerFromObject({ matrixWorld: { elements: [1,0,0,0, 0,1,0,0, 0,0,1,0, 3,1.6,-2,1] } });
+  approx(ad.listenerPos.x, 3, 1e-9, 'world position x from matrix');
+  approx(ad.listenerPos.y, 1.6, 1e-9, 'world position y from matrix');
+  approx(eng.listener.o.fz, -1, 1e-9, 'identity pose faces −z');
+  approx(eng.listener.o.uy, 1, 1e-9, 'identity up is +y');
+
+  //180° yaw about Y: the old getWorldDirection(+Z) reading would report −z here (i.e.
+  //"still facing forward") — the matrix −Z basis correctly flips to +z.
+  ad.setListenerFromObject({ matrixWorld: { elements: [-1,0,0,0, 0,1,0,0, 0,0,-1,0, 0,0,0,1] } });
+  approx(eng.listener.o.fz, 1, 1e-9, 'yawed 180° ⇒ faces +z');
+
+  //90° pitch up (looking at the sky): forward → +y AND up rotates to +z. The static
+  //`up` hint on the object stays (0,1,0); the matrix must win or the basis degenerates.
+  ad.setListenerFromObject({
+    matrixWorld: { elements: [1,0,0,0, 0,0,1,0, 0,-1,0,0, 0,0,0,1] },
+    up: { x: 0, y: 1, z: 0 }
+  });
+  approx(eng.listener.o.fy, 1, 1e-9, 'pitched 90° ⇒ faces +y');
+  approx(eng.listener.o.uz, 1, 1e-9, 'up rotated to +z (matrix beats the static hint)');
+});
+
 done();

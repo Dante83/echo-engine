@@ -128,6 +128,53 @@ test('integration: emitter authored hard-right renders louder on the right', asy
   ok(r > l, 'right-side emitter ⇒ right channel hotter through the full author path');
 });
 
+//--- 6. spawn grace: threaded-path race protection ---------------------------
+//On the Worker paths a voice is spawned main-thread but its slot only goes active after a
+//producer round-trip; stale in-flight frames still read it inactive. The Engine must not
+//free a fresh voice on those frames — only once the slot was CONFIRMED active, or the
+//spawn grace lapsed.
+test('engine: spawn grace shields a fresh voice from stale inactive frames', () => {
+  const ctx = new OfflineAudioContext(2, SR, SR);
+  const engine = M.Engine.create(ctx, { reverb: { parametric: true } });
+  engine.spawn(0, sineBuffer(ctx, 440, 0.1), { loop: true });
+  const inactive = new Float32Array(T.FIELDS_PER_SOURCE);   //flags=0: pre-spawn frame
+  engine.update(inactive, 1);
+  ok(engine.pool.get(0), 'voice survives a stale inactive frame during grace');
+  engine.update(oneSourceParams(), 1);                      //slot confirmed active
+  engine.update(inactive, 1);                               //emitter genuinely removed
+  ok(!engine.pool.get(0), 'confirmed voice frees when its slot goes inactive');
+});
+
+test('engine: lapsed grace frees an unconfirmed voice', () => {
+  const ctx = new OfflineAudioContext(2, SR, SR);
+  //spawnGraceSec:-1 = grace already expired (offline currentTime sits at 0).
+  const engine = M.Engine.create(ctx, { reverb: { parametric: true }, spawnGraceSec: -1 });
+  engine.spawn(0, sineBuffer(ctx, 440, 0.1), { loop: true });
+  engine.update(new Float32Array(T.FIELDS_PER_SOURCE), 1);
+  ok(!engine.pool.get(0), 'expired grace ⇒ inactive slot frees the voice');
+});
+
+//--- 7. ThreadedEngine lifecycle: stop() → start() resumes -------------------
+//Node has no Worker/rAF, so this exercises the main-thread resolver path on the
+//setTimeout loop — the same _loop/_loopActive machinery every fallback tier uses.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+test('threaded engine: stop() then start() resumes the frame loop', async () => {
+  const ctx = new OfflineAudioContext(2, SR, SR);
+  const te = Echo.runtime.ThreadedEngine.create(ctx, { sab: false, worker: false, maxSources: 4 });
+  await te.start();
+  await wait(60);
+  ok(te.frames > 0, 'frames tick after start');
+  te.stop();
+  await wait(30);                       //let any in-flight timeout drain
+  const atStop = te.frames;
+  await wait(60);
+  eq(te.frames, atStop, 'no frames while stopped');
+  await te.start();
+  await wait(60);
+  ok(te.frames > atStop, 'frames resume after restart');
+  te.stop();
+});
+
 test('integration: underwater preset shrinks the interaural level difference', async () => {
   const e = new EM.PointEmitter({ id: 0, position: { x: 8, y: 0, z: -1 }, volume: 1, refDistance: 1 });
   const dry = await renderEmitter(e, { position: { x: 0, y: 0, z: 0 } });

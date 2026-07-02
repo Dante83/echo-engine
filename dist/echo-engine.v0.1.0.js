@@ -575,6 +575,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.active = false;
     this.sourceId = -1;
     this._lastGain = 0;                   //for voice-stealing "steal the quietest"
+    this._spawnedAt = -Infinity;          //play() timestamp (spawn-grace, see Engine.update)
+    this._confirmed = false;              //slot has been seen ACTIVE at least once
   }
 
   //Start playback of `buffer`. Re-creates the one-shot BufferSource.
@@ -591,6 +593,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     src.onended = function(){ if(self.source === src){ self.active = false; } };
     this.source = src;
     this.active = true;
+    this._spawnedAt = this.ctx.currentTime;
+    this._confirmed = false;
     return this;
   };
 
@@ -600,8 +604,10 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     var g = floats[base + f.gain];
     this.gain.gain.setTargetAtTime(g, t, tau);
     this._lastGain = g;
-    this.lpf.frequency.setTargetAtTime(clampHz(floats[base + f.lpfCutoff], 40, 22050), t, tau);
-    this.hpf.frequency.setTargetAtTime(clampHz(floats[base + f.hpfCutoff], 10, 22050), t, tau);
+    //Unset (≤0) cutoffs fall to the NEUTRAL end of each filter: LPF fully open (hi),
+    //HPF fully open (lo) — a zeroed hpfCutoff must never slam the highpass to 22 kHz.
+    this.lpf.frequency.setTargetAtTime(clampHz(floats[base + f.lpfCutoff], 40, 22050, 22050), t, tau);
+    this.hpf.frequency.setTargetAtTime(clampHz(floats[base + f.hpfCutoff], 10, 22050, 10), t, tau);
     this.send.gain.setTargetAtTime(floats[base + f.reverbSend], t, tau);
 
     //Position (listener-local). positionX/Y/Z are AudioParams in modern browsers;
@@ -644,7 +650,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.gain.gain.value = 0;
   };
 
-  function clampHz(v, lo, hi){ if(!(v > 0)) return hi; return v < lo ? lo : (v > hi ? hi : v); }
+  function clampHz(v, lo, hi, unset){ if(!(v > 0)) return unset; return v < lo ? lo : (v > hi ? hi : v); }
 
   S.SourceVoice = SourceVoice;
 })(Echo.core.spatializer);
@@ -807,12 +813,17 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return v;
   };
 
-  //Lowest _lastGain wins; ties → oldest allocation.
+  //Finished (inactive) voices first — evicting one is free; then lowest _lastGain
+  //(the least audible casualty); ties → oldest allocation.
   VoicePool.prototype._steal = function(){
     var victim = null;
     for(var i = 0; i < this.voices.length; i++){
       var v = this.voices[i];
       if(!victim) { victim = v; continue; }
+      if(!v.active !== !victim.active){
+        if(!v.active) victim = v;      //an ended one-shot beats anything still sounding
+        continue;
+      }
       if(v._lastGain < victim._lastGain ||
          (v._lastGain === victim._lastGain && v._allocStamp < victim._allocStamp)){
         victim = v;
@@ -881,6 +892,12 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       smoothing: opts.smoothing
     });
 
+    //Spawn grace: on the threaded paths a voice is spawned main-thread but its slot only
+    //goes active after a producer round-trip (~1-3 frames). Stale in-flight frames still
+    //read the slot as inactive, so freeing on "inactive" alone would kill every fresh
+    //voice. Until a voice's slot has been SEEN active once, give it this long to live.
+    this.spawnGraceSec = opts.spawnGraceSec == null ? 0.25 : opts.spawnGraceSec;
+
     //Default listener at origin facing -z, +y up (Web Audio convention).
     this.setListener({ x: 0, y: 0, z: 0 }, { fx: 0, fy: 0, fz: -1, ux: 0, uy: 1, uz: 0 });
 
@@ -910,9 +927,14 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var active = (floats[base + flagIdx] | 0) & FLAG_ACTIVE;
       var v = this.pool.get(i);
       if(active){
-        if(v) v.applySlot(floats, base);
+        if(v){ v._confirmed = true; v.applySlot(floats, base); }
       } else if(v){
-        this.pool.free(i);
+        //Free only once the slot was confirmed active, or the spawn grace has lapsed —
+        //otherwise a stale frame from before the producer learned of the spawn would
+        //free (and permanently silence) a voice that just started.
+        if(v._confirmed || (this.ctx.currentTime - v._spawnedAt) > this.spawnGraceSec){
+          this.pool.free(i);
+        }
       }
     }
   };
@@ -1628,8 +1650,8 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     return entries[entries.length - 1];
   };
 
-  EcotopeEngine.prototype._range = function(rng2, def0, def1){
-    if(!rng2) return def0;
+  EcotopeEngine.prototype._range = function(rng2, def){
+    if(!rng2) return def;
     return rng2[0] + this.rng() * (rng2[1] - rng2[0]);
   };
 
@@ -1637,15 +1659,15 @@ Echo.core.ecotope = Echo.core.ecotope || {};
   EcotopeEngine.prototype._descriptor = function(p, entry, sp, ctx){
     var listener = ctx.listener || { position: { x: 0, y: 0, z: 0 } };
     var lp = listener.position || { x: 0, y: 0, z: 0 };
-    var radius = this._range(sp.scatter, 5, 5);
+    var radius = this._range(sp.scatter, 5);
     var az = this.rng() * Math.PI * 2;
-    var elev = this._range(sp.elevation, 0, 0) * Math.PI / 180;
+    var elev = this._range(sp.elevation, 0) * Math.PI / 180;
     var ce = Math.cos(elev);
     return {
       poolId: p.id,
       assetId: entry.assetId,
-      volume: this._range(entry.volume, 1, 1),
-      playbackRate: this._range(entry.pitch, 1, 1),
+      volume: this._range(entry.volume, 1),
+      playbackRate: this._range(entry.pitch, 1),
       position: {
         x: lp.x + radius * ce * Math.sin(az),
         y: lp.y + radius * Math.sin(elev),
@@ -1960,7 +1982,10 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
   //--- listener pose (duck-typed) --------------------------------------------
   SceneAdapter.prototype.setListenerFromObject = function(obj){
-    var pos = readWorldPos(obj), fwd = readForward(obj), up = readUp(obj);
+    var pose = readPoseMatrix(obj);
+    var pos = pose ? pose.pos : readWorldPos(obj);
+    var fwd = pose ? pose.fwd : readForward(obj);
+    var up  = pose ? pose.up  : readUp(obj);
     this.listenerPos = pos;
     this.engine.setListener({ x: 0, y: 0, z: 0 },
       { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z });
@@ -2049,15 +2074,29 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   };
 
   //--- duck-typed pose readers ----------------------------------------------
-  var _v = { x: 0, y: 0, z: 0 };
+  //Real THREE/A-Frame objects: read the pose straight off matrixWorld. This sidesteps two
+  //getWorld*() traps — they require a THREE.Vector3 target (a plain {x,y,z} throws), and
+  //Object3D.getWorldDirection returns +Z while cameras/A-Frame entities FACE −Z (only
+  //THREE.Camera overrides it) — and it yields the true rotation-aware up vector, which
+  //Object3D.up (the static lookAt hint) is not. Column-major basis: X=[0,1,2],
+  //Y(up)=[4,5,6], Z=[8,9,10], position=[12,13,14]; forward = −Z basis.
+  function readPoseMatrix(obj){
+    if(!(obj && obj.matrixWorld && obj.matrixWorld.elements)) return null;
+    if(typeof obj.updateWorldMatrix === 'function') obj.updateWorldMatrix(true, false);
+    var m = obj.matrixWorld.elements;
+    return {
+      pos: { x: m[12], y: m[13], z: m[14] },
+      fwd: norm({ x: -m[8], y: -m[9], z: -m[10] }),
+      up:  norm({ x: m[4], y: m[5], z: m[6] })
+    };
+  }
+  //Plain-object fallbacks ({position, forward, up} duck listeners, e.g. tests).
   function readWorldPos(obj){
     if(!obj) return { x: 0, y: 0, z: 0 };
-    if(typeof obj.getWorldPosition === 'function'){ var t = obj.getWorldPosition(_v); return { x: t.x, y: t.y, z: t.z }; }
     if(obj.position) return { x: obj.position.x, y: obj.position.y, z: obj.position.z };
     return { x: obj.x || 0, y: obj.y || 0, z: obj.z || 0 };
   }
   function readForward(obj){
-    if(obj && typeof obj.getWorldDirection === 'function'){ var t = obj.getWorldDirection(_v); return norm({ x: t.x, y: t.y, z: t.z }); }
     if(obj && obj.forward) return norm(obj.forward);
     return { x: 0, y: 0, z: -1 };
   }
@@ -2169,7 +2208,10 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     },
 
     _terrainApi: function(){
-      if(this._api !== undefined) return this._api; //cache (incl. null)
+      //Cache only a FOUND api. land-terrain may initialise after our first tick (A-Frame
+      //components race init), so while it's missing we re-query — caching the null would
+      //permanently disconnect material absorption + biome for the session.
+      if(this._api) return this._api;
       var el = this.el.sceneEl.querySelector(this.data.terrainSelector);
       var comp = el && el.components && el.components['land-terrain'];
       this._api = (comp && comp.api) || null;
@@ -2185,9 +2227,11 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     tick: function(time, dtMs){
       if(!this.ready) return;
+      //Pass the THREE camera itself: its matrixWorld composes the entity AND camera
+      //transforms, and the adapter's matrix pose reader handles the −Z-forward convention.
+      //(The entity's object3D would also work, but misses any camera-local offset.)
       var cam = this.el.sceneEl.camera;
-      var listenerObj = cam && (cam.el ? cam.el.object3D : cam); //A-Frame camera entity or THREE cam
-      this.adapter.update((dtMs || 16) / 1000, listenerObj, { ecotopeAsset: this._ecotopeAsset.bind(this) });
+      this.adapter.update((dtMs || 16) / 1000, cam || null, { ecotopeAsset: this._ecotopeAsset.bind(this) });
     },
 
     remove: function(){
@@ -2438,7 +2482,10 @@ Echo.runtime = Echo.runtime || {};
     var th = T();
     this.useSAB = (opts.sab !== false) && th.canUseSAB();
     this.useWorker = (opts.worker !== false) && (typeof Worker !== 'undefined') && !!opts.workerUrl;
-    this.useWorklet = this.useSAB && (opts.worklet !== false) && !!(ctx.audioWorklet) && !!opts.processorUrl;
+    //Worklet consumer requires a Worker producer: with no worker the main-thread resolver
+    //already applies every frame it writes, and a worklet reading the same SAB would
+    //double-apply (frames counted twice, onFrame fired twice per frame).
+    this.useWorklet = this.useSAB && this.useWorker && (opts.worklet !== false) && !!(ctx.audioWorklet) && !!opts.processorUrl;
 
     this.transport = th.createTransport({
       maxSources: this.maxSources,
@@ -2489,6 +2536,7 @@ Echo.runtime = Echo.runtime || {};
     var self = this, th = T();
     if(this._running) return Promise.resolve(this);
     this._running = true;
+    this._fellBack = false; //a restarted engine may fall back again
 
     if(this.useWorker){
       this.worker = new Worker(this.opts.workerUrl);
@@ -2580,9 +2628,11 @@ Echo.runtime = Echo.runtime || {};
         var n = self.reader.read();
         self._apply(self.reader.frame, n);
       }
-      self._raf = (typeof requestAnimationFrame !== 'undefined')
-        ? requestAnimationFrame(frame)
-        : setTimeout(frame, 16);
+      if(typeof requestAnimationFrame !== 'undefined'){
+        self._raf = requestAnimationFrame(frame); self._rafIsTimeout = false;
+      } else {
+        self._raf = setTimeout(frame, 16); self._rafIsTimeout = true;
+      }
     }
     frame();
   };
@@ -2650,10 +2700,17 @@ Echo.runtime = Echo.runtime || {};
   ThreadedEngine.prototype.stop = function(){
     this._running = false;
     if(this._raf != null){
-      if(typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this._raf);
-      clearTimeout(this._raf);
+      //Cancel with the scheduler that issued the handle — rAF ids and timeout ids share a
+      //numeric space, so calling both could cancel an unrelated timer.
+      if(this._rafIsTimeout) clearTimeout(this._raf);
+      else if(typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(this._raf);
       this._raf = null;
     }
+    //The cancelled frame() never runs its early-exit, so clear the loop guard here or a
+    //later start() would find it stuck true and never reschedule the loop.
+    this._loopActive = false;
+    this.resolver = null;
+    this.reader = null;
     if(this.worker){ this.worker.postMessage({ cmd: 'stop' }); this.worker.terminate(); this.worker = null; }
     if(this.node){ try { this.node.disconnect(); } catch(e){} this.node = null; }
     return this;

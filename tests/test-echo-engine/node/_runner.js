@@ -1,14 +1,16 @@
 //_runner — a dependency-free test micro-runner. Keeps the thread-spine tier
 //runnable with plain `node` (no npm install), which is the cheapest CI tier. The
 //heavier OfflineAudioContext tiers can adopt a real framework later; this stays lean.
+//
+//Tests are QUEUED and executed sequentially by done(), awaiting each one — an async
+//test's assertions therefore actually run (and fail the process) before the summary.
+//The earlier fire-and-forget version printed ✓ the moment an async fn returned its
+//pending promise, then process.exit()ed past the un-awaited assertions.
 
 let passed = 0, failed = 0;
-const fails = [];
+const queue = [];
 
-function test(name, fn){
-  try { fn(); passed++; process.stdout.write('  ✓ ' + name + '\n'); }
-  catch(e){ failed++; fails.push([name, e]); process.stdout.write('  ✗ ' + name + '\n    ' + e.message + '\n'); }
-}
+function test(name, fn){ queue.push([name, fn]); }
 
 function eq(a, b, msg){
   if(a !== b) throw new Error((msg || 'eq') + ': expected ' + b + ', got ' + a);
@@ -18,7 +20,11 @@ function approx(a, b, tol, msg){
 }
 function ok(cond, msg){ if(!cond) throw new Error(msg || 'expected truthy'); }
 
-function done(){
+async function done(){
+  for(const [name, fn] of queue){
+    try { await fn(); passed++; process.stdout.write('  ✓ ' + name + '\n'); }
+    catch(e){ failed++; process.stdout.write('  ✗ ' + name + '\n    ' + e.message + '\n'); }
+  }
   process.stdout.write('\n' + passed + ' passed, ' + failed + ' failed\n');
   process.exit(failed ? 1 : 0);
 }

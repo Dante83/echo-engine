@@ -37,6 +37,12 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       smoothing: opts.smoothing
     });
 
+    //Spawn grace: on the threaded paths a voice is spawned main-thread but its slot only
+    //goes active after a producer round-trip (~1-3 frames). Stale in-flight frames still
+    //read the slot as inactive, so freeing on "inactive" alone would kill every fresh
+    //voice. Until a voice's slot has been SEEN active once, give it this long to live.
+    this.spawnGraceSec = opts.spawnGraceSec == null ? 0.25 : opts.spawnGraceSec;
+
     //Default listener at origin facing -z, +y up (Web Audio convention).
     this.setListener({ x: 0, y: 0, z: 0 }, { fx: 0, fy: 0, fz: -1, ux: 0, uy: 1, uz: 0 });
 
@@ -66,9 +72,14 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var active = (floats[base + flagIdx] | 0) & FLAG_ACTIVE;
       var v = this.pool.get(i);
       if(active){
-        if(v) v.applySlot(floats, base);
+        if(v){ v._confirmed = true; v.applySlot(floats, base); }
       } else if(v){
-        this.pool.free(i);
+        //Free only once the slot was confirmed active, or the spawn grace has lapsed —
+        //otherwise a stale frame from before the producer learned of the spawn would
+        //free (and permanently silence) a voice that just started.
+        if(v._confirmed || (this.ctx.currentTime - v._spawnedAt) > this.spawnGraceSec){
+          this.pool.free(i);
+        }
       }
     }
   };

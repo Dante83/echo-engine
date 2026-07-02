@@ -48,12 +48,17 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return v;
   };
 
-  //Lowest _lastGain wins; ties → oldest allocation.
+  //Finished (inactive) voices first — evicting one is free; then lowest _lastGain
+  //(the least audible casualty); ties → oldest allocation.
   VoicePool.prototype._steal = function(){
     var victim = null;
     for(var i = 0; i < this.voices.length; i++){
       var v = this.voices[i];
       if(!victim) { victim = v; continue; }
+      if(!v.active !== !victim.active){
+        if(!v.active) victim = v;      //an ended one-shot beats anything still sounding
+        continue;
+      }
       if(v._lastGain < victim._lastGain ||
          (v._lastGain === victim._lastGain && v._allocStamp < victim._allocStamp)){
         victim = v;
