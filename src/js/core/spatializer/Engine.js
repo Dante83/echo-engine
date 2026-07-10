@@ -113,6 +113,15 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return this;
   };
 
+  //Retune the shared reverb from baked probe params at the listener (bake/probe-field):
+  //rt60/preDelay reshape the tail, `wet` (the probe's reverbGain, 0..1) scales how much
+  //of the room you hear at all — an open field is ~0 (dry), a cave ~1.
+  Engine.prototype.setRoom = function(rt60, preDelay, wet){
+    this.reverb.setRoom(rt60, preDelay);
+    if(wet != null) this.reverb.setWet(Math.max(0, Math.min(1, wet)));
+    return this;
+  };
+
   Engine.prototype.free = function(sourceId){ this.pool.free(sourceId); return this; };
   Engine.prototype.freeAll = function(){
     for(var i = 0; i < this.pool.voices.length; i++){

@@ -296,18 +296,33 @@ hook). Step 4 — echo-engine's whole side — is built and tested.
 - Runtime surface: SoundscapeStreamer, SceneAdapter, A-Frame `echo-soundscape`/`echo-emitter`.
 - The standalone demo, wired through the full threaded pipeline.
 
+**Built since v0.1 shipped (the a-faraway-land seams closed):**
+- a-faraway-land's `getMaterialMaskAt` (§4a) — real now: splat-tile read, normalised weights.
+- The a-faraway-land **editor authoring**: sound layer kind + emitter placement, Sound
+  Library import, `save.js → soundscape.json` (validated against our own validator from
+  both repos' test suites).
+- The **acoustic probe baker** (§4b): a-faraway-land's `SoundProbeBake` — pure JS run in
+  its editor's Web Worker — voxelizes terrain + placed-object boxes + painted absorption,
+  ray-censuses every probe, and writes the frozen contract (`soundscape-probes.bin` + a
+  `probeField` manifest key). Not C++/WASM after all — JS proved fast enough at author
+  time, and the frozen contract means a native baker can still swap in later.
+- The **consumption half** here: `bake/probe-field.js` (fromPacked / sampleAt /
+  occlusionDelta / applySlot), `SoundscapeStreamer.loadProbeField`, SceneAdapter +
+  PhysicsResolver folding per-source Δ-occlusion into the frozen slots, and
+  `Engine.setRoom` / `ReverbBus.setRoom` retuning the reverb from the listener's probe.
+  A cross-repo test bakes a real walled room in a-land and asserts this engine hears it.
+
 **Frozen contracts (designed, not yet filled in):**
-- The native **acoustic probe baker** (the 3D-acoustics compute — §4b). Contract is frozen;
-  the C++/WASM baker is deferred.
 - Painted-mask sampling for area/line emitters (the editor binds the sampler).
 - Ambisonics / per-user HRTF (SOFA).
 
-**Not yet built (and mostly in the *other* repo):**
-- a-faraway-land's `getMaterialMaskAt` (the blocking hook — §4a).
-- The a-faraway-land **editor authoring** (soundscape layer kind, import/loopers UI,
-  sound-bake-worker, `save.js → soundscape.json`).
+**Not yet built:**
 - An automated *browser* test of the Worker/Worklet/ThreadedEngine glue (the pure halves are
   tested; the I/O wrappers are verified by the demo).
+- ThreadedEngine host glue for probe fields on the WORKER path: the resolver supports
+  `setProbeField` and exposes `probeSample` for the host's reverb drive, but the
+  postMessage plumbing isn't wired yet. (The main-thread SceneAdapter path — what the
+  A-Frame component uses — is fully wired.)
 
 ---
 

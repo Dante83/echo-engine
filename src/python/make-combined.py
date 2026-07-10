@@ -52,8 +52,10 @@ JS_FILES = [
     #Phase 5 — procedural ecotope rules engine (early slice).
     'core/ecotope/EcotopeEngine.js',
 
-    #Phase 4 — baked acoustics (contracts only in v0.1).
+    #Phase 4 — baked acoustics: the frozen contract + the consumption half
+    #(a-faraway-land's SoundProbeBake produces the fields this side drinks).
     'core/bake/probe-contract.js',
+    'core/bake/probe-field.js',
 
     #Thread fast-path — the PURE halves (producer resolve + consumer read), bundled so
     #they run on the main thread (fallback) and are unit-testable. The standalone Worker /

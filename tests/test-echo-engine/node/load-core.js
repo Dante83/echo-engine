@@ -32,6 +32,7 @@ const ORDER = [
   'core/emitters/ListenerAttachedEmitter.js',
   'core/ecotope/EcotopeEngine.js',
   'core/bake/probe-contract.js',
+  'core/bake/probe-field.js',
   'core/worker/PhysicsResolver.js',
   'core/worklet/SnapshotReader.js',
   'runtime/streaming/SoundscapeStreamer.js',

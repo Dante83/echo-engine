@@ -53,6 +53,29 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return this;
   };
 
+  //Retune the room from baked probe params (rt60/preDelay at the listener — see
+  //bake/probe-field). Regenerating a convolver IR is not free, so small drifts are
+  //ignored: only a >8% rt60 move or a >5 ms pre-delay move rebuilds (trilerped probe
+  //fields change smoothly as you walk, so this fires on room CHANGES, not every frame).
+  //The parametric fallback just retunes its delay/feedback — cheap, no guard needed.
+  ReverbBus.prototype.setRoom = function(rt60, preDelay){
+    rt60 = Math.max(0.05, rt60 || 0.05);
+    preDelay = Math.max(0, preDelay || 0);
+    if(this.convolver){
+      var dRt = Math.abs(rt60 - this.rt60), dPre = Math.abs(preDelay - this.preDelay);
+      if(dRt < this.rt60 * 0.08 && dPre < 0.005) return this;
+      this.rt60 = rt60; this.preDelay = preDelay;
+      this.setImpulse(this.generateImpulse(rt60, preDelay));
+    } else if(this.fallback){
+      this.rt60 = rt60; this.preDelay = preDelay;
+      var delay = this.fallback.delay, fb = this.fallback.feedback;
+      delay.delayTime.value = Math.max(0.02, preDelay);
+      var loops = Math.max(1, rt60 / delay.delayTime.value);
+      fb.gain.value = Math.min(0.95, Math.pow(0.001, 1 / loops));
+    }
+    return this;
+  };
+
   ReverbBus.prototype.setWet = function(level){
     this.wet.gain.setTargetAtTime(level, this.ctx.currentTime, 0.05);
     return this;

@@ -712,6 +712,29 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return this;
   };
 
+  //Retune the room from baked probe params (rt60/preDelay at the listener — see
+  //bake/probe-field). Regenerating a convolver IR is not free, so small drifts are
+  //ignored: only a >8% rt60 move or a >5 ms pre-delay move rebuilds (trilerped probe
+  //fields change smoothly as you walk, so this fires on room CHANGES, not every frame).
+  //The parametric fallback just retunes its delay/feedback — cheap, no guard needed.
+  ReverbBus.prototype.setRoom = function(rt60, preDelay){
+    rt60 = Math.max(0.05, rt60 || 0.05);
+    preDelay = Math.max(0, preDelay || 0);
+    if(this.convolver){
+      var dRt = Math.abs(rt60 - this.rt60), dPre = Math.abs(preDelay - this.preDelay);
+      if(dRt < this.rt60 * 0.08 && dPre < 0.005) return this;
+      this.rt60 = rt60; this.preDelay = preDelay;
+      this.setImpulse(this.generateImpulse(rt60, preDelay));
+    } else if(this.fallback){
+      this.rt60 = rt60; this.preDelay = preDelay;
+      var delay = this.fallback.delay, fb = this.fallback.feedback;
+      delay.delayTime.value = Math.max(0.02, preDelay);
+      var loops = Math.max(1, rt60 / delay.delayTime.value);
+      fb.gain.value = Math.min(0.95, Math.pow(0.001, 1 / loops));
+    }
+    return this;
+  };
+
   ReverbBus.prototype.setWet = function(level){
     this.wet.gain.setTargetAtTime(level, this.ctx.currentTime, 0.05);
     return this;
@@ -965,6 +988,15 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
   Engine.prototype.setMasterGain = function(g){
     this.master.gain.setTargetAtTime(g, this.ctx.currentTime, 0.02);
+    return this;
+  };
+
+  //Retune the shared reverb from baked probe params at the listener (bake/probe-field):
+  //rt60/preDelay reshape the tail, `wet` (the probe's reverbGain, 0..1) scales how much
+  //of the room you hear at all — an open field is ~0 (dry), a cave ~1.
+  Engine.prototype.setRoom = function(rt60, preDelay, wet){
+    this.reverb.setRoom(rt60, preDelay);
+    if(wet != null) this.reverb.setWet(Math.max(0, Math.min(1, wet)));
     return this;
   };
 
@@ -1761,6 +1793,125 @@ Echo.core.bake = Echo.core.bake || {};
 
 
 
+//bake/probe-field — CONSUME a baked acoustic probe field (probe-contract's other half).
+//
+//probe-contract.js froze the artifact shape + the trilerp math; this module is the
+//runtime consumption seam, now that a-faraway-land's SoundProbeBake actually produces
+//fields (packed Float32: PROBE_FIELDS.length floats per probe, probe index x-fastest
+//then y then z — see the bake's header). Three jobs, all pure (no Web Audio, no DOM),
+//so both the main-thread SceneAdapter and the physics Worker use the SAME logic:
+//
+//  fromPacked(header, floats)  manifest `probeField` header + the .bin bytes → a field
+//                              probe-contract.validate accepts (null if it doesn't).
+//  sampleAt(field, p)          trilerp EVERY contract field at a world position — the
+//                              acoustic fingerprint of standing at p (drives the reverb
+//                              bus + ambience coloring at the listener).
+//  occlusionDelta / applySlot  per-SOURCE occlusion, folded into one frozen param slot.
+//
+//OCCLUSION HEURISTIC (worth being honest about): the bake stores per-PROBE enclosure —
+//"how sealed-in is this spot" — not pairwise listener↔source visibility. We approximate
+//pairwise occlusion as |occ(source) − occ(listener)|: listener and source in the SAME
+//cave → both ~1, delta ~0, unmuffled (correct — you're in the room with it); source in
+//a cave while you stand outside (or vice versa) → delta ~1, muffled (correct); both in
+//the open → 0 (correct). The one case it misses is two DIFFERENT enclosures with equal
+//enclosure values — acceptable for v0.1, and strictly better than no occlusion at all.
+//Listener-attached emitters (head-locked ambience/UI) must be EXEMPTED by the caller —
+//they have no meaningful world position.
+
+Echo.core = Echo.core || {};
+Echo.core.bake = Echo.core.bake || {};
+
+(function(B){
+
+  var PF = B.probeField = {};
+
+  //Occlusion strength → how hard a fully-occluded source is muffled/quieted. Tuned, not
+  //physical: −85% gain and an LPF slide toward 1.2 kHz reads as "behind a wall" without
+  //losing the source entirely.
+  var OCC_GAIN_CUT = 0.85;
+  var OCC_LPF_FLOOR = 1200;   //Hz
+  var OCC_WET_CUT = 0.7;      //occluded sources also reach the room's reverb less
+
+  //Build a runtime field from the manifest's probeField header + the fetched Float32
+  //payload. Returns null (never throws) when the pieces don't add up — a missing/corrupt
+  //bin must degrade to "no baked acoustics", not break the soundscape.
+  PF.fromPacked = function(header, floats){
+    if(!header || !floats) return null;
+    var stride = header.stride || B.PROBE_FIELDS.length;
+    var field = {
+      version: header.version,
+      bounds: header.bounds,
+      dims: header.dims,
+      probes: floats,
+      stride: stride,
+      fields: header.fields || B.PROBE_FIELDS.slice()
+    };
+    var v = B.validate(field);
+    if(!v.ok) return null;
+    var n = field.dims.nx * field.dims.ny * field.dims.nz;
+    if(floats.length < n * stride) return null;   //validate() only checks ≥ n
+    //Precompute field name → packed offset once (sampleAt runs per frame).
+    field._offset = {};
+    for(var i = 0; i < field.fields.length; i++) field._offset[field.fields[i]] = i;
+    return field;
+  };
+
+  //Trilerp ONE named field at world position p (probe-contract's own trilerp).
+  PF.valueAt = function(field, p, name){
+    var f = field._offset ? field._offset[name] : B.PROBE_FIELDS.indexOf(name);
+    if(f == null || f < 0) return 0;
+    var probes = field.probes, stride = field.stride, nx = field.dims.nx, ny = field.dims.ny;
+    return B.trilerp(field, p, function(ix, iy, iz){
+      return probes[(ix + nx * (iy + ny * iz)) * stride + f];
+    });
+  };
+
+  //The full acoustic fingerprint at p. `out` is reused when given (per-frame, no GC).
+  PF.sampleAt = function(field, p, out){
+    out = out || {};
+    out.rt60       = PF.valueAt(field, p, 'rt60');
+    out.preDelay   = PF.valueAt(field, p, 'preDelay');
+    out.reverbGain = PF.valueAt(field, p, 'reverbGain');
+    out.lpfCutoff  = PF.valueAt(field, p, 'lpfCutoff');
+    out.occlusion  = PF.valueAt(field, p, 'occlusion');
+    out.arrivalX   = PF.valueAt(field, p, 'arrivalX');
+    out.arrivalY   = PF.valueAt(field, p, 'arrivalY');
+    out.arrivalZ   = PF.valueAt(field, p, 'arrivalZ');
+    return out;
+  };
+
+  //Pairwise-ish occlusion between the listener (pre-sampled) and a source position —
+  //the |Δ enclosure| heuristic documented in the header. 0 = clear, 1 = fully sealed off.
+  PF.occlusionDelta = function(field, listenerSample, sourcePos){
+    if(!field || !listenerSample || !sourcePos) return 0;
+    var d = PF.valueAt(field, sourcePos, 'occlusion') - listenerSample.occlusion;
+    if(d < 0) d = -d;
+    return d > 1 ? 1 : d;
+  };
+
+  //Fold baked acoustics into ONE resolved param slot (after Emitter.toSlot, before/with
+  //the medium percept — same idiom as medium.applySlot):
+  //  · occlusion duck: gain × (1 − 0.85·occ), LPF slides toward 1.2 kHz
+  //  · room wetness: the listener's baked reverbGain raises the source's reverbSend
+  //    (occluded sources reach the room's reverb less — they're not in the room).
+  PF.applySlot = function(floats, base, occ, listenerSample){
+    var T = Echo.core.thread, F = T.FIELD;
+    if(occ > 0){
+      floats[base + F.gain] *= (1 - OCC_GAIN_CUT * occ);
+      var lpf = floats[base + F.lpfCutoff];
+      if(lpf > OCC_LPF_FLOOR) floats[base + F.lpfCutoff] = lpf + (OCC_LPF_FLOOR - lpf) * occ;
+    }
+    if(listenerSample){
+      var send = floats[base + F.reverbSend], room = listenerSample.reverbGain * (1 - OCC_WET_CUT * (occ || 0));
+      if(room > send) floats[base + F.reverbSend] = room > 1 ? 1 : room;
+    }
+    return floats;
+  };
+
+})(Echo.core.bake);
+
+
+
 //worker/PhysicsResolver — the per-frame "physics" pass, factored out of any thread.
 //
 //This is the producer half of the thread spine: given the current emitter set, the
@@ -1825,6 +1976,18 @@ Echo.core.worker = Echo.core.worker || {};
     return this;
   };
 
+  //Baked acoustic probe field (bake/probe-field.fromPacked output). The packed floats
+  //structured-clone across the thread boundary intact, so the host posts the field once
+  //and every subsequent resolve() folds per-source occlusion + room wetness in. After
+  //each resolve() this.probeSample holds the LISTENER's fingerprint (rt60/preDelay/
+  //reverbGain/…) for the host to drive the reverb bus with — the bus lives with the
+  //AudioContext, never in this worker.
+  PhysicsResolver.prototype.setProbeField = function(field){
+    this.probeField = field || null;
+    this.probeSample = null;
+    return this;
+  };
+
   //Resolve every emitter into `snapshot` (a SabSnapshot or LocalSnapshot — both expose a
   //flat `.floats` and the beginWrite/endWrite seqlock bracket). Slots with no emitter are
   //zeroed (flags=0 ⇒ inactive) so the consumer reclaims their voices. Returns the source
@@ -1834,6 +1997,15 @@ Echo.core.worker = Echo.core.worker || {};
     var floats = snapshot.floats, max = this.maxSources, ems = this.emitters;
 
     var MED = Echo.core.medium, med = this.medium, amt = this.mediumAmount;
+    //Baked acoustics: sample the listener's fingerprint once per resolve, then fold
+    //per-source Δ-occlusion + room wetness into each slot (see bake/probe-field). The
+    //source's effective world position is read back off the slot (listener-local +
+    //listener), which handles line emitters' closest-point and keeps head-locked
+    //sources naturally un-occluded (they sit at the listener → Δ = 0).
+    var PF = Echo.core.bake && Echo.core.bake.probeField, pf = this.probeField, probe = null;
+    var lp = this.listener.position, F = T.FIELD, src = this._srcScratch || (this._srcScratch = { x: 0, y: 0, z: 0 });
+    if(PF && pf) probe = this.probeSample = PF.sampleAt(pf, lp, this.probeSample || {});
+
     snapshot.beginWrite();                                //→ odd seq (SAB); no-op (local)
     for(var s = 0; s < max; s++) floats[s * fps + flagIdx] = 0;   //mark all inactive
     for(var i = 0; i < ems.length; i++){
@@ -1841,6 +2013,10 @@ Echo.core.worker = Echo.core.worker || {};
       if(e.id < 0 || e.id >= max) continue;              //out-of-range id ⇒ skip
       var base = e.id * fps;
       e.toSlot(floats, base, this.listener, this.env);
+      if(probe && floats[base + flagIdx]){
+        src.x = floats[base + F.posX] + lp.x; src.y = floats[base + F.posY] + lp.y; src.z = floats[base + F.posZ] + lp.z;
+        PF.applySlot(floats, base, PF.occlusionDelta(pf, probe, src), probe);
+      }
       if(med && MED && MED.applySlot) MED.applySlot(floats, base, med, amt); //global percept
     }
     snapshot.endWrite(max);                               //→ even seq + publish count
@@ -1968,6 +2144,13 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     this.oneShots = [];               //ecotope transients: { id, emitter, age, ttl }
     this.freeIds = [];
     for(var i = this.maxSources - 1; i >= 0; i--) this.freeIds.push(i);
+
+    //Baked acoustics (bake/probe-field): set explicitly, or picked up automatically from
+    //the streamer once its manifest names one. _probeSample is the per-frame listener
+    //fingerprint (reused, no GC); _roomT throttles reverb retunes to ~4 Hz.
+    this.probeField = opts.probeField || null;
+    this._probeSample = {};
+    this._roomT = 1e9;
   }
 
   //--- emitter factory from a manifest entry ---------------------------------
@@ -2045,6 +2228,21 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     if(this.ecotope) this.tickEcotope(dt, env.biome, opts.ecotopeAsset);
 
+    //Baked acoustics: adopt the streamer's probe field when it lands, then sample the
+    //listener's acoustic fingerprint once per frame. The reverb bus retunes at ~4 Hz
+    //(setRoom self-guards small drifts); per-source occlusion applies every frame below.
+    var PF = Echo.core.bake && Echo.core.bake.probeField;
+    if(!this.probeField && this.streamer && this.streamer.probeField) this.probeField = this.streamer.probeField;
+    var probe = null;
+    if(PF && this.probeField){
+      probe = PF.sampleAt(this.probeField, this.listenerPos, this._probeSample);
+      this._roomT += dt;
+      if(this.engine.setRoom && this._roomT > 0.25){
+        this._roomT = 0;
+        this.engine.setRoom(probe.rt60, probe.preDelay, probe.reverbGain);
+      }
+    }
+
     //Resolve every live emitter + one-shot into its slot; age out finished one-shots.
     var num = 0, T = Echo.core.thread, fps = T.FIELDS_PER_SOURCE, listener = { position: this.listenerPos };
     for(var k in this.live){
@@ -2057,6 +2255,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         L.emitter.position.z = L.entry.position[2];
       }
       L.emitter.toSlot(this.floats, L.id * fps, listener, env);
+      if(probe) this._applyProbe(L.id * fps, probe);
       if(L.id + 1 > num) num = L.id + 1;
     }
     var kept = [];
@@ -2064,6 +2263,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       var o = this.oneShots[i]; o.age += dt;
       if(o.age >= o.ttl){ this.engine.free(o.id); this.freeIds.push(o.id); continue; }
       o.emitter.toSlot(this.floats, o.id * fps, listener, env);
+      if(probe) this._applyProbe(o.id * fps, probe);
       if(o.id + 1 > num) num = o.id + 1;
       kept.push(o);
     }
@@ -2071,6 +2271,20 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     this.engine.update(this.floats, num);
     return num;
+  };
+
+  //Fold baked occlusion + room wetness into one resolved slot. The source's EFFECTIVE
+  //world position is read back off the slot (listener-local + listener) — kind-agnostic:
+  //a line emitter's closest point comes out right, and a head-locked (listener-attached)
+  //source sits AT the listener, so its Δ-occlusion is naturally 0 (no self-muffling).
+  SceneAdapter.prototype._applyProbe = function(base, probe){
+    var T = Echo.core.thread, F = T.FIELD, PF = Echo.core.bake.probeField;
+    if(!this.floats[base + F.flags]) return;   //slot inactive (e.g. pointless line skeleton)
+    var s = this._srcScratch || (this._srcScratch = { x: 0, y: 0, z: 0 });
+    s.x = this.floats[base + F.posX] + this.listenerPos.x;
+    s.y = this.floats[base + F.posY] + this.listenerPos.y;
+    s.z = this.floats[base + F.posZ] + this.listenerPos.z;
+    PF.applySlot(this.floats, base, PF.occlusionDelta(this.probeField, probe, s), probe);
   };
 
   //--- duck-typed pose readers ----------------------------------------------
@@ -2403,8 +2617,29 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
       self.manifest = m;
       self._assetById = {};
       m.assets.forEach(function(a){ self._assetById[a.id] = a; });
-      return m;
+      //Baked acoustics ride along when the manifest names a probe field; a missing or
+      //corrupt .bin degrades silently to "no baked acoustics" — never a load failure.
+      return self.loadProbeField().then(function(){ return m; }, function(){ return m; });
     });
+  };
+
+  //Fetch + decode the baked acoustic probe field the manifest points at (additive
+  //`probeField` key: the grid header inline, the raw Float32 probes in a sibling .bin —
+  //a-faraway-land's SoundProbeBake writes both). Resolves the parsed field (stashed on
+  //this.probeField for the SceneAdapter to pick up) or null; never rejects fatally.
+  SoundscapeStreamer.prototype.loadProbeField = function(){
+    var self = this, header = this.manifest && this.manifest.probeField;
+    if(!header || !header.url || !this.fetcher) return Promise.resolve(null);
+    var url = /^https?:|^\//.test(header.url) ? header.url : this.baseUrl + header.url;
+    return this.fetcher(url).then(function(r){
+      if(!r.ok) throw new Error('probe field HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then(function(buf){
+      var PF = Echo.core.bake && Echo.core.bake.probeField;
+      var field = PF ? PF.fromPacked(header, new Float32Array(buf)) : null;
+      self.probeField = field;
+      return field;
+    })['catch'](function(){ self.probeField = null; return null; });
   };
 
   SoundscapeStreamer.prototype.assetUrl = function(assetId){

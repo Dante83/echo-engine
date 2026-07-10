@@ -119,8 +119,29 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
       self.manifest = m;
       self._assetById = {};
       m.assets.forEach(function(a){ self._assetById[a.id] = a; });
-      return m;
+      //Baked acoustics ride along when the manifest names a probe field; a missing or
+      //corrupt .bin degrades silently to "no baked acoustics" — never a load failure.
+      return self.loadProbeField().then(function(){ return m; }, function(){ return m; });
     });
+  };
+
+  //Fetch + decode the baked acoustic probe field the manifest points at (additive
+  //`probeField` key: the grid header inline, the raw Float32 probes in a sibling .bin —
+  //a-faraway-land's SoundProbeBake writes both). Resolves the parsed field (stashed on
+  //this.probeField for the SceneAdapter to pick up) or null; never rejects fatally.
+  SoundscapeStreamer.prototype.loadProbeField = function(){
+    var self = this, header = this.manifest && this.manifest.probeField;
+    if(!header || !header.url || !this.fetcher) return Promise.resolve(null);
+    var url = /^https?:|^\//.test(header.url) ? header.url : this.baseUrl + header.url;
+    return this.fetcher(url).then(function(r){
+      if(!r.ok) throw new Error('probe field HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then(function(buf){
+      var PF = Echo.core.bake && Echo.core.bake.probeField;
+      var field = PF ? PF.fromPacked(header, new Float32Array(buf)) : null;
+      self.probeField = field;
+      return field;
+    })['catch'](function(){ self.probeField = null; return null; });
   };
 
   SoundscapeStreamer.prototype.assetUrl = function(assetId){

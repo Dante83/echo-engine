@@ -62,6 +62,18 @@ Echo.core.worker = Echo.core.worker || {};
     return this;
   };
 
+  //Baked acoustic probe field (bake/probe-field.fromPacked output). The packed floats
+  //structured-clone across the thread boundary intact, so the host posts the field once
+  //and every subsequent resolve() folds per-source occlusion + room wetness in. After
+  //each resolve() this.probeSample holds the LISTENER's fingerprint (rt60/preDelay/
+  //reverbGain/…) for the host to drive the reverb bus with — the bus lives with the
+  //AudioContext, never in this worker.
+  PhysicsResolver.prototype.setProbeField = function(field){
+    this.probeField = field || null;
+    this.probeSample = null;
+    return this;
+  };
+
   //Resolve every emitter into `snapshot` (a SabSnapshot or LocalSnapshot — both expose a
   //flat `.floats` and the beginWrite/endWrite seqlock bracket). Slots with no emitter are
   //zeroed (flags=0 ⇒ inactive) so the consumer reclaims their voices. Returns the source
@@ -71,6 +83,15 @@ Echo.core.worker = Echo.core.worker || {};
     var floats = snapshot.floats, max = this.maxSources, ems = this.emitters;
 
     var MED = Echo.core.medium, med = this.medium, amt = this.mediumAmount;
+    //Baked acoustics: sample the listener's fingerprint once per resolve, then fold
+    //per-source Δ-occlusion + room wetness into each slot (see bake/probe-field). The
+    //source's effective world position is read back off the slot (listener-local +
+    //listener), which handles line emitters' closest-point and keeps head-locked
+    //sources naturally un-occluded (they sit at the listener → Δ = 0).
+    var PF = Echo.core.bake && Echo.core.bake.probeField, pf = this.probeField, probe = null;
+    var lp = this.listener.position, F = T.FIELD, src = this._srcScratch || (this._srcScratch = { x: 0, y: 0, z: 0 });
+    if(PF && pf) probe = this.probeSample = PF.sampleAt(pf, lp, this.probeSample || {});
+
     snapshot.beginWrite();                                //→ odd seq (SAB); no-op (local)
     for(var s = 0; s < max; s++) floats[s * fps + flagIdx] = 0;   //mark all inactive
     for(var i = 0; i < ems.length; i++){
@@ -78,6 +99,10 @@ Echo.core.worker = Echo.core.worker || {};
       if(e.id < 0 || e.id >= max) continue;              //out-of-range id ⇒ skip
       var base = e.id * fps;
       e.toSlot(floats, base, this.listener, this.env);
+      if(probe && floats[base + flagIdx]){
+        src.x = floats[base + F.posX] + lp.x; src.y = floats[base + F.posY] + lp.y; src.z = floats[base + F.posZ] + lp.z;
+        PF.applySlot(floats, base, PF.occlusionDelta(pf, probe, src), probe);
+      }
       if(med && MED && MED.applySlot) MED.applySlot(floats, base, med, amt); //global percept
     }
     snapshot.endWrite(max);                               //→ even seq + publish count

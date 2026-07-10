@@ -35,6 +35,13 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     this.oneShots = [];               //ecotope transients: { id, emitter, age, ttl }
     this.freeIds = [];
     for(var i = this.maxSources - 1; i >= 0; i--) this.freeIds.push(i);
+
+    //Baked acoustics (bake/probe-field): set explicitly, or picked up automatically from
+    //the streamer once its manifest names one. _probeSample is the per-frame listener
+    //fingerprint (reused, no GC); _roomT throttles reverb retunes to ~4 Hz.
+    this.probeField = opts.probeField || null;
+    this._probeSample = {};
+    this._roomT = 1e9;
   }
 
   //--- emitter factory from a manifest entry ---------------------------------
@@ -112,6 +119,21 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     if(this.ecotope) this.tickEcotope(dt, env.biome, opts.ecotopeAsset);
 
+    //Baked acoustics: adopt the streamer's probe field when it lands, then sample the
+    //listener's acoustic fingerprint once per frame. The reverb bus retunes at ~4 Hz
+    //(setRoom self-guards small drifts); per-source occlusion applies every frame below.
+    var PF = Echo.core.bake && Echo.core.bake.probeField;
+    if(!this.probeField && this.streamer && this.streamer.probeField) this.probeField = this.streamer.probeField;
+    var probe = null;
+    if(PF && this.probeField){
+      probe = PF.sampleAt(this.probeField, this.listenerPos, this._probeSample);
+      this._roomT += dt;
+      if(this.engine.setRoom && this._roomT > 0.25){
+        this._roomT = 0;
+        this.engine.setRoom(probe.rt60, probe.preDelay, probe.reverbGain);
+      }
+    }
+
     //Resolve every live emitter + one-shot into its slot; age out finished one-shots.
     var num = 0, T = Echo.core.thread, fps = T.FIELDS_PER_SOURCE, listener = { position: this.listenerPos };
     for(var k in this.live){
@@ -124,6 +146,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         L.emitter.position.z = L.entry.position[2];
       }
       L.emitter.toSlot(this.floats, L.id * fps, listener, env);
+      if(probe) this._applyProbe(L.id * fps, probe);
       if(L.id + 1 > num) num = L.id + 1;
     }
     var kept = [];
@@ -131,6 +154,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       var o = this.oneShots[i]; o.age += dt;
       if(o.age >= o.ttl){ this.engine.free(o.id); this.freeIds.push(o.id); continue; }
       o.emitter.toSlot(this.floats, o.id * fps, listener, env);
+      if(probe) this._applyProbe(o.id * fps, probe);
       if(o.id + 1 > num) num = o.id + 1;
       kept.push(o);
     }
@@ -138,6 +162,20 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     this.engine.update(this.floats, num);
     return num;
+  };
+
+  //Fold baked occlusion + room wetness into one resolved slot. The source's EFFECTIVE
+  //world position is read back off the slot (listener-local + listener) — kind-agnostic:
+  //a line emitter's closest point comes out right, and a head-locked (listener-attached)
+  //source sits AT the listener, so its Δ-occlusion is naturally 0 (no self-muffling).
+  SceneAdapter.prototype._applyProbe = function(base, probe){
+    var T = Echo.core.thread, F = T.FIELD, PF = Echo.core.bake.probeField;
+    if(!this.floats[base + F.flags]) return;   //slot inactive (e.g. pointless line skeleton)
+    var s = this._srcScratch || (this._srcScratch = { x: 0, y: 0, z: 0 });
+    s.x = this.floats[base + F.posX] + this.listenerPos.x;
+    s.y = this.floats[base + F.posY] + this.listenerPos.y;
+    s.z = this.floats[base + F.posZ] + this.listenerPos.z;
+    PF.applySlot(this.floats, base, PF.occlusionDelta(this.probeField, probe, s), probe);
   };
 
   //--- duck-typed pose readers ----------------------------------------------
