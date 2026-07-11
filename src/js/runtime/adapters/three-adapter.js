@@ -130,7 +130,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       this._roomT += dt;
       if(this.engine.setRoom && this._roomT > 0.25){
         this._roomT = 0;
-        this.engine.setRoom(probe.rt60, probe.preDelay, probe.reverbGain);
+        this._roomBands = this._roomBands || {};
+        this._roomBands.low = probe.rt60Low; this._roomBands.mid = probe.rt60Mid; this._roomBands.high = probe.rt60High;
+        this.engine.setRoom(this._roomBands, probe.preDelay, probe.reverbGain, probe.echoDensity);
       }
     }
 
@@ -175,7 +177,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     s.x = this.floats[base + F.posX] + this.listenerPos.x;
     s.y = this.floats[base + F.posY] + this.listenerPos.y;
     s.z = this.floats[base + F.posZ] + this.listenerPos.z;
-    PF.applySlot(this.floats, base, PF.occlusionDelta(this.probeField, probe, s), probe);
+    PF.applySlot(this.floats, base,
+      PF.occlusionDelta(this.probeField, probe, s, this._occScratch || (this._occScratch = {})), probe);
   };
 
   //--- duck-typed pose readers ----------------------------------------------

@@ -114,10 +114,12 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   };
 
   //Retune the shared reverb from baked probe params at the listener (bake/probe-field):
-  //rt60/preDelay reshape the tail, `wet` (the probe's reverbGain, 0..1) scales how much
-  //of the room you hear at all — an open field is ~0 (dry), a cave ~1.
-  Engine.prototype.setRoom = function(rt60, preDelay, wet){
-    this.reverb.setRoom(rt60, preDelay);
+  //rt60 ({low,mid,high} per the v2 contract, or a legacy scalar) + preDelay reshape the
+  //tail, `wet` (the probe's reverbGain, 0..1) scales how much of the room you hear at
+  //all — an open field is ~0 (dry), a cave ~1 — and `echoDensity` sets the early
+  //character (0 = sparse specular slapbacks, 1 = dense wash).
+  Engine.prototype.setRoom = function(rt60, preDelay, wet, echoDensity){
+    this.reverb.setRoom(rt60, preDelay, echoDensity);
     if(wet != null) this.reverb.setWet(Math.max(0, Math.min(1, wet)));
     return this;
   };

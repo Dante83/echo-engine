@@ -61,6 +61,8 @@ Echo.runtime = Echo.runtime || {};
     this._lastOrient = null;
     this._lastMedium = null;   //{ name, amount }
     this._lastEnv = null;
+    this._lastProbeField = null;
+    this._roomAt = 0;          //last reverb-bus retune timestamp (ms) — see _loop
   }
 
   //Single place every path funnels through to push a frame at the native graph. Also fires
@@ -124,6 +126,13 @@ Echo.runtime = Echo.runtime || {};
     } else {
       //No Worker: resolve on the main thread, straight into our own snapshot buffer.
       this.resolver = new Echo.core.worker.PhysicsResolver({ maxSources: this.maxSources });
+      //Replay driver state set before start() — or before a stop()/start() cycle, which
+      //discards the previous resolver (mirrors _fallbackToMainThread's resume).
+      this.resolver.setListener(this._lastListenerPos);
+      if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
+      if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
+      if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
+      if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
     }
 
     var boot = Promise.resolve();
@@ -174,6 +183,19 @@ Echo.runtime = Echo.runtime || {};
         //needed — there's no other writer). LocalSnapshot.read() would return _latest,
         //which is only set cross-thread, so use .floats.
         var num = self.resolver.resolve(self.transport.snapshot);
+        //Baked acoustics: the resolver samples the listener's room fingerprint each
+        //resolve (probeSample); the reverb bus lives with the AudioContext, so WE retune
+        //it — at ~4 Hz like the three-adapter (setRoom self-guards small drifts).
+        var ps = self.resolver.probeSample;
+        if(ps && self.engine.setRoom){
+          var nowMs = Date.now();
+          if(nowMs - self._roomAt > 250){
+            self._roomAt = nowMs;
+            self._roomBands = self._roomBands || {};
+            self._roomBands.low = ps.rt60Low; self._roomBands.mid = ps.rt60Mid; self._roomBands.high = ps.rt60High;
+            self.engine.setRoom(self._roomBands, ps.preDelay, ps.reverbGain, ps.echoDensity);
+          }
+        }
         self._apply(self.transport.snapshot.floats, num);
       } else if(self.reader){
         var n = self.reader.read();
@@ -205,6 +227,7 @@ Echo.runtime = Echo.runtime || {};
     if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
     if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
     if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
+    if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
     if(this._lastOrient) this.engine.setListener({ x: 0, y: 0, z: 0 }, this._lastOrient);
     this._loop();
     return this;
@@ -232,6 +255,18 @@ Echo.runtime = Echo.runtime || {};
     this._lastEnv = env;
     if(this.worker) this.worker.postMessage({ cmd: 'env', env: env });
     else if(this.resolver) this.resolver.setEnv(env);
+    return this;
+  };
+
+  //Baked acoustic probe field (bake/probe-field.fromPacked output). No-worker path: the
+  //resolver folds per-source occlusion each resolve and the loop above retunes the reverb
+  //bus from its listener sample. Worker path: posted as a structured clone (the packed
+  //Float32Array survives intact); physics-worker adoption is a forward note — the editor's
+  //audition (no-worker) is the first consumer.
+  ThreadedEngine.prototype.setProbeField = function(field){
+    this._lastProbeField = field || null;
+    if(this.worker) this.worker.postMessage({ cmd: 'probeField', field: field });
+    else if(this.resolver) this.resolver.setProbeField(field);
     return this;
   };
 

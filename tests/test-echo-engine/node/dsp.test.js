@@ -175,6 +175,81 @@ test('threaded engine: stop() then start() resumes the frame loop', async () => 
   te.stop();
 });
 
+test('reverb: 3-band IR decays each band at its own rt60; echoDensity shapes the early section', () => {
+  const ctx = new OfflineAudioContext(2, SR, SR);
+  const bus = new M.ReverbBus(ctx, { parametric: true });   //fallback graph; we only use generateImpulse
+  //Bright-bass room: lows ring 1.5 s, highs die in 0.3 s.
+  const ir = bus.generateImpulse({ low: 1.5, mid: 0.8, high: 0.3 }, 0.01, 1);
+  eq(ir.length, Math.floor(0.01 * SR) + Math.floor(1.5 * SR), 'IR spans preDelay + the longest band');
+  const d = ir.getChannelData(0), pre = Math.floor(0.01 * SR);
+  //Split the tail with the same one-pole scheme the generator used; compare early vs
+  //late energy per band — the high band must decay much faster than the low band.
+  const kLow = 1 - Math.exp(-2 * Math.PI * 250 / SR);
+  const kMid = 1 - Math.exp(-2 * Math.PI * 2500 / SR);
+  const tail = ir.length - pre;
+  const early = [0, 0, 0], late = [0, 0, 0];   //[low, mid, high] energy
+  let lp1 = 0, lp2 = 0;
+  for(let n = 0; n < tail; n++){
+    const s = d[pre + n];
+    lp1 += kLow * (s - lp1); lp2 += kMid * (s - lp2);
+    const bLow = lp1, bHigh = s - lp2;
+    const bin = (n < tail * 0.1) ? early : (n > tail * 0.5 ? late : null);
+    if(bin){ bin[0] += bLow * bLow; bin[2] += bHigh * bHigh; }
+  }
+  const decayLow = late[0] / (early[0] || 1e-12), decayHigh = late[2] / (early[2] || 1e-12);
+  ok(decayHigh < decayLow * 0.5,
+     'high band decays much faster than low (late/early ' + decayHigh.toExponential(2) + ' vs ' + decayLow.toExponential(2) + ')');
+  //echoDensity: a sparse room's early section is spiky (slapback taps), a dense one smooth.
+  const crest = (buf) => {
+    const c = buf.getChannelData(0), p2 = Math.floor(0.01 * SR);
+    const n = Math.min(Math.floor(0.12 * SR), buf.length - p2);
+    let peak = 0, sum = 0;
+    for(let i = 0; i < n; i++){ const v = Math.abs(c[p2 + i]); if(v > peak) peak = v; sum += v * v; }
+    return peak / Math.sqrt(sum / n || 1e-12);
+  };
+  const sparse = bus.generateImpulse({ low: 1.0, mid: 1.0, high: 1.0 }, 0.01, 0.1);
+  const dense  = bus.generateImpulse({ low: 1.0, mid: 1.0, high: 1.0 }, 0.01, 1.0);
+  ok(crest(sparse) > crest(dense) * 1.5,
+     'sparse (echoDensity 0.1) early section is spikier than dense (crest ' +
+     crest(sparse).toFixed(1) + ' vs ' + crest(dense).toFixed(1) + ')');
+});
+
+test('threaded engine: setProbeField reaches the resolver (set before start) and samples the room', async () => {
+  const ctx = new OfflineAudioContext(2, SR, SR);
+  const te = Echo.runtime.ThreadedEngine.create(ctx, { sab: false, worker: false, maxSources: 4 });
+  //Tiny uniform probe field: 2×2×2 grid, every probe the same fingerprint (v2 fields).
+  const B = Echo.core.bake;
+  const stride = B.PROBE_FIELDS.length;
+  const floats = new Float32Array(8 * stride);
+  for (let p = 0; p < 8; p++) {
+    floats[p * stride + 0] = 1.4;    //rt60Low
+    floats[p * stride + 1] = 1.2;    //rt60Mid
+    floats[p * stride + 2] = 0.9;    //rt60High
+    floats[p * stride + 3] = 0.03;   //preDelay
+    floats[p * stride + 4] = 0.5;    //reverbGain
+    floats[p * stride + 5] = 0.7;    //echoDensity
+  }
+  const field = B.probeField.fromPacked({
+    version: B.PROBE_FORMAT_VERSION,
+    bounds: { min: { x: 0, y: 0, z: 0 }, max: { x: 10, y: 10, z: 10 } },
+    dims: { nx: 2, ny: 2, nz: 2 }, stride, fields: B.PROBE_FIELDS.slice()
+  }, floats);
+  ok(field, 'fromPacked builds the tiny field');
+  te.setProbeField(field);                 //BEFORE start: must survive into the resolver
+  await te.start();
+  ok(te.resolver && te.resolver.probeField === field, 'pre-start field replays onto the resolver');
+  await wait(60);
+  ok(te.resolver.probeSample && Math.abs(te.resolver.probeSample.rt60Mid - 1.2) < 1e-3,
+     'resolve() samples the listener room fingerprint from the field');
+  //stop() → start() must not lose the field (the resolver is rebuilt).
+  te.stop();
+  await te.start();
+  ok(te.resolver && te.resolver.probeField === field, 'field survives a stop()/start() cycle');
+  te.setProbeField(null);
+  ok(te.resolver.probeField === null, 'null clears the field (back to distance-only)');
+  te.stop();
+});
+
 test('integration: underwater preset shrinks the interaural level difference', async () => {
   const e = new EM.PointEmitter({ id: 0, position: { x: 8, y: 0, z: -1 }, volume: 1, refDistance: 1 });
   const dry = await renderEmitter(e, { position: { x: 0, y: 0, z: 0 } });

@@ -16,16 +16,27 @@ Echo.core.bake = Echo.core.bake || {};
 
 (function(B){
 
-  B.PROBE_FORMAT_VERSION = 1;
+  B.PROBE_FORMAT_VERSION = 2;
 
   //A baked probe field. Shape (the contract):
   //  {
   //    version, bounds:{min:{x,y,z}, max:{x,y,z}}, dims:{nx,ny,nz},   //regular grid
   //    probes: Float32Array | [ ProbeData, … ]  // length nx*ny*nz, x-fastest then y then z
   //  }
-  //ProbeData per cell (the per-location acoustic params the runtime interpolates):
-  //  { rt60, preDelay, reverbGain, lpfCutoff, occlusion, arrival:{x,y,z} }
-  B.PROBE_FIELDS = ['rt60', 'preDelay', 'reverbGain', 'lpfCutoff', 'occlusion', 'arrivalX', 'arrivalY', 'arrivalZ'];
+  //Fields per cell (v2 — the ABRDF-lite fingerprint the runtime interpolates):
+  //  rt60Low/Mid/High  per-band reverb decay (s) — a soft room dies fast up top
+  //                    (rt60High < rt60Low), a stone room rings everywhere
+  //  preDelay          first-reflection delay (s)
+  //  reverbGain        room wetness 0..1 (open field ≈ 0, cave ≈ 1)
+  //  echoDensity       reflection character 0..1: 0 = specular walls → sparse slapback
+  //                    taps in the IR's early section, 1 = diffusing surfaces → dense wash
+  //  occLow/Mid/High   per-band enclosure/occlusion 0..1 — transmission-aware, so a thin
+  //                    wooden wall reads occLow < occHigh (bass leaks through)
+  //  arrivalX/Y/Z      dominant open direction (out of the cave mouth); zero = isotropic
+  //v1 (rt60/lpfCutoff/scalar occlusion) was replaced wholesale pre-release; loaders
+  //version-check and degrade to "no baked acoustics" on mismatch.
+  B.PROBE_FIELDS = ['rt60Low', 'rt60Mid', 'rt60High', 'preDelay', 'reverbGain', 'echoDensity',
+                    'occLow', 'occMid', 'occHigh', 'arrivalX', 'arrivalY', 'arrivalZ'];
 
   //Validate a probe field's basic shape. Returns {ok, error}.
   B.validate = function(field){

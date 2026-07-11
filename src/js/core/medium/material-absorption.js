@@ -12,6 +12,16 @@
 //Like the param schema, the table is ADDITIVE: append materials, never renumber. The
 //bake step resolves a painted material id → these coefficients; the runtime just reads.
 //
+//v2 (ABRDF-lite) adds two more surface properties per entry:
+//  scattering   scalar [0,1] — specular↔diffuse reflection character. 0 = mirror wall
+//               (distinct slapback), 1 = fully diffusing (echo smears into reverb tail).
+//               One scalar, not per-band: at 3-band coarseness macro-roughness is
+//               band-agnostic.
+//  transmission {low,mid,high} [0,1] — energy passing THROUGH ~1 m of the material
+//               (bake raises to thickness). Acoustic impedance lives HERE, as the
+//               transmission estimate — never as a separate authored knob, since
+//               absorption already encodes reflectivity.
+//
 //Pure data + math, no Web Audio.
 
 Echo.core = Echo.core || {};
@@ -21,18 +31,19 @@ Echo.core.medium = Echo.core.medium || {};
 
   //absorption[low, mid, high] in [0,1]. Sources: typical architectural-acoustics
   //coefficients, rounded — good enough for game ambience, refine per project.
+  //MIRRORED by a-faraway-land src/js/core/acoustics.js — keep values byte-identical.
   var TABLE = {
-    rock:    { low: 0.02, mid: 0.03, high: 0.04 }, //hard, bright, reflective
-    stone:   { low: 0.02, mid: 0.03, high: 0.05 },
-    sand:    { low: 0.15, mid: 0.40, high: 0.60 },
-    soil:    { low: 0.15, mid: 0.45, high: 0.65 },
-    grass:   { low: 0.20, mid: 0.55, high: 0.75 },
-    moss:    { low: 0.35, mid: 0.70, high: 0.90 }, //soft, dark, dead
-    snow:    { low: 0.45, mid: 0.75, high: 0.90 },
-    wood:    { low: 0.10, mid: 0.10, high: 0.12 },
-    foliage: { low: 0.10, mid: 0.40, high: 0.70 },
-    water:   { low: 0.01, mid: 0.02, high: 0.02 }, //very reflective surface
-    default: { low: 0.10, mid: 0.20, high: 0.30 }
+    rock:    { low: 0.02, mid: 0.03, high: 0.04, scattering: 0.60, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //rough outcrop: hard but diffusing
+    stone:   { low: 0.02, mid: 0.03, high: 0.05, scattering: 0.15, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //dressed/flat: the slapback surface
+    sand:    { low: 0.15, mid: 0.40, high: 0.60, scattering: 0.35, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
+    soil:    { low: 0.15, mid: 0.45, high: 0.65, scattering: 0.40, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
+    grass:   { low: 0.20, mid: 0.55, high: 0.75, scattering: 0.50, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
+    moss:    { low: 0.35, mid: 0.70, high: 0.90, scattering: 0.55, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //soft, dark, dead
+    snow:    { low: 0.45, mid: 0.75, high: 0.90, scattering: 0.45, transmission: { low: 0.05, mid: 0.02, high: 0.00 } },
+    wood:    { low: 0.10, mid: 0.10, high: 0.12, scattering: 0.25, transmission: { low: 0.30, mid: 0.20, high: 0.10 } }, //the thin-wall bass leak
+    foliage: { low: 0.10, mid: 0.40, high: 0.70, scattering: 0.80, transmission: { low: 0.85, mid: 0.60, high: 0.35 } }, //hedges barely block, bass least
+    water:   { low: 0.01, mid: 0.02, high: 0.02, scattering: 0.10, transmission: { low: 0.02, mid: 0.01, high: 0.01 } }, //flat + huge impedance mismatch
+    default: { low: 0.10, mid: 0.20, high: 0.30, scattering: 0.40, transmission: { low: 0.10, mid: 0.05, high: 0.02 } }
   };
 
   M.MATERIALS = TABLE;
@@ -42,8 +53,14 @@ Echo.core.medium = Echo.core.medium || {};
   };
 
   //Register/override a material (e.g. the bake step injecting project-specific surfaces).
+  //scattering/transmission are optional; unset falls back to the default entry's values
+  //so pre-v2 callers keep working.
   M.registerMaterial = function(name, coeffs){
-    TABLE[name] = { low: coeffs.low, mid: coeffs.mid, high: coeffs.high };
+    TABLE[name] = {
+      low: coeffs.low, mid: coeffs.mid, high: coeffs.high,
+      scattering: coeffs.scattering != null ? coeffs.scattering : TABLE.default.scattering,
+      transmission: coeffs.transmission || TABLE.default.transmission
+    };
     return TABLE[name];
   };
 

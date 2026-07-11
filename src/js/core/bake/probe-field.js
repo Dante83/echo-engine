@@ -71,43 +71,62 @@ Echo.core.bake = Echo.core.bake || {};
     });
   };
 
-  //The full acoustic fingerprint at p. `out` is reused when given (per-frame, no GC).
+  //The full acoustic fingerprint at p (v2 fields). `out` is reused when given (per-frame,
+  //no GC).
   PF.sampleAt = function(field, p, out){
     out = out || {};
-    out.rt60       = PF.valueAt(field, p, 'rt60');
-    out.preDelay   = PF.valueAt(field, p, 'preDelay');
-    out.reverbGain = PF.valueAt(field, p, 'reverbGain');
-    out.lpfCutoff  = PF.valueAt(field, p, 'lpfCutoff');
-    out.occlusion  = PF.valueAt(field, p, 'occlusion');
-    out.arrivalX   = PF.valueAt(field, p, 'arrivalX');
-    out.arrivalY   = PF.valueAt(field, p, 'arrivalY');
-    out.arrivalZ   = PF.valueAt(field, p, 'arrivalZ');
+    out.rt60Low     = PF.valueAt(field, p, 'rt60Low');
+    out.rt60Mid     = PF.valueAt(field, p, 'rt60Mid');
+    out.rt60High    = PF.valueAt(field, p, 'rt60High');
+    out.preDelay    = PF.valueAt(field, p, 'preDelay');
+    out.reverbGain  = PF.valueAt(field, p, 'reverbGain');
+    out.echoDensity = PF.valueAt(field, p, 'echoDensity');
+    out.occLow      = PF.valueAt(field, p, 'occLow');
+    out.occMid      = PF.valueAt(field, p, 'occMid');
+    out.occHigh     = PF.valueAt(field, p, 'occHigh');
+    out.arrivalX    = PF.valueAt(field, p, 'arrivalX');
+    out.arrivalY    = PF.valueAt(field, p, 'arrivalY');
+    out.arrivalZ    = PF.valueAt(field, p, 'arrivalZ');
     return out;
   };
 
   //Pairwise-ish occlusion between the listener (pre-sampled) and a source position —
-  //the |Δ enclosure| heuristic documented in the header. 0 = clear, 1 = fully sealed off.
-  PF.occlusionDelta = function(field, listenerSample, sourcePos){
-    if(!field || !listenerSample || !sourcePos) return 0;
-    var d = PF.valueAt(field, sourcePos, 'occlusion') - listenerSample.occlusion;
-    if(d < 0) d = -d;
-    return d > 1 ? 1 : d;
+  //the |Δ enclosure| heuristic documented in the header, now PER BAND (the bake's
+  //occlusion is transmission-aware, so a thin wooden wall gives dLow < dHigh: bass
+  //passes, hiss doesn't). `out` is reused when given (per-source per-frame, no GC).
+  PF.occlusionDelta = function(field, listenerSample, sourcePos, out){
+    out = out || {};
+    if(!field || !listenerSample || !sourcePos){ out.low = out.mid = out.high = 0; return out; }
+    var l = PF.valueAt(field, sourcePos, 'occLow')  - listenerSample.occLow;
+    var m = PF.valueAt(field, sourcePos, 'occMid')  - listenerSample.occMid;
+    var h = PF.valueAt(field, sourcePos, 'occHigh') - listenerSample.occHigh;
+    if(l < 0) l = -l; if(m < 0) m = -m; if(h < 0) h = -h;
+    out.low = l > 1 ? 1 : l; out.mid = m > 1 ? 1 : m; out.high = h > 1 ? 1 : h;
+    return out;
   };
 
   //Fold baked acoustics into ONE resolved param slot (after Emitter.toSlot, before/with
-  //the medium percept — same idiom as medium.applySlot):
-  //  · occlusion duck: gain × (1 − 0.85·occ), LPF slides toward 1.2 kHz
+  //the medium percept — same idiom as medium.applySlot). occ = {low,mid,high} deltas:
+  //  · gain duck from the mean of the LOW+MID deltas — a bass-transparent wall ducks
+  //    less overall (the leaking lows carry the level)…
+  //  · …while the LPF slides toward 1.2 kHz by the HIGH delta — highs die first, so the
+  //    same wall reads as a muffled bassy thump, not just "quieter".
   //  · room wetness: the listener's baked reverbGain raises the source's reverbSend
   //    (occluded sources reach the room's reverb less — they're not in the room).
+  //The slot schema is untouched (still gain + one LPF per source) — the bands collapse
+  //here, so the thread contract doesn't change.
   PF.applySlot = function(floats, base, occ, listenerSample){
     var T = Echo.core.thread, F = T.FIELD;
-    if(occ > 0){
-      floats[base + F.gain] *= (1 - OCC_GAIN_CUT * occ);
+    var oGain = occ ? (occ.low + occ.mid) * 0.5 : 0;
+    var oHigh = occ ? occ.high : 0;
+    if(oGain > 0) floats[base + F.gain] *= (1 - OCC_GAIN_CUT * oGain);
+    if(oHigh > 0){
       var lpf = floats[base + F.lpfCutoff];
-      if(lpf > OCC_LPF_FLOOR) floats[base + F.lpfCutoff] = lpf + (OCC_LPF_FLOOR - lpf) * occ;
+      if(lpf > OCC_LPF_FLOOR) floats[base + F.lpfCutoff] = lpf + (OCC_LPF_FLOOR - lpf) * oHigh;
     }
     if(listenerSample){
-      var send = floats[base + F.reverbSend], room = listenerSample.reverbGain * (1 - OCC_WET_CUT * (occ || 0));
+      var oMid = occ ? occ.mid : 0;
+      var send = floats[base + F.reverbSend], room = listenerSample.reverbGain * (1 - OCC_WET_CUT * oMid);
       if(room > send) floats[base + F.reverbSend] = room > 1 ? 1 : room;
     }
     return floats;

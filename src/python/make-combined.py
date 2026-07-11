@@ -14,7 +14,7 @@ import os, re
 #builds still produce a runnable bundle during development.
 
 OUTPUT_DIR = '../../dist/'
-OUTPUT_FILENAME = 'echo-engine.v0.1.0.js'
+OUTPUT_FILENAME = 'echo-engine.v0.2.0.js'
 
 #Explicit, dependency-ordered file list (paths relative to ../js/).
 JS_FILES = [

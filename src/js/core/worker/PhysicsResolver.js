@@ -101,7 +101,8 @@ Echo.core.worker = Echo.core.worker || {};
       e.toSlot(floats, base, this.listener, this.env);
       if(probe && floats[base + flagIdx]){
         src.x = floats[base + F.posX] + lp.x; src.y = floats[base + F.posY] + lp.y; src.z = floats[base + F.posZ] + lp.z;
-        PF.applySlot(floats, base, PF.occlusionDelta(pf, probe, src), probe);
+        PF.applySlot(floats, base,
+          PF.occlusionDelta(pf, probe, src, this._occScratch || (this._occScratch = {})), probe);
       }
       if(med && MED && MED.applySlot) MED.applySlot(floats, base, med, amt); //global percept
     }

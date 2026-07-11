@@ -24,7 +24,7 @@
   //acoustics in the audio thread. Feature code can read this to stay honest.
   Echo.PHILOSOPHY = 'bake-offline-drive-parameters-at-runtime';
 
-  Echo.VERSION = '0.1.0';
+  Echo.VERSION = '0.2.0';
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 //version — semver parse/compare helpers, used to detect soundscape.json/runtime
@@ -688,8 +688,15 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.wet = ctx.createGain();
     this.wet.gain.value = opts.wet == null ? 0.9 : opts.wet;
 
-    this.rt60 = opts.rt60 == null ? 1.8 : opts.rt60;       //seconds to -60 dB
+    //Per-band decay (v2 probe contract). A scalar opts.rt60 seeds all three; this.rt60
+    //stays the MID band for anything old still reading it.
+    var seed = opts.rt60 == null ? 1.8 : opts.rt60;
+    this.rt60Low = opts.rt60Low == null ? seed : opts.rt60Low;
+    this.rt60Mid = opts.rt60Mid == null ? seed : opts.rt60Mid;
+    this.rt60High = opts.rt60High == null ? seed : opts.rt60High;
+    this.rt60 = this.rt60Mid;
     this.preDelay = opts.preDelay == null ? 0.012 : opts.preDelay; //seconds
+    this.echoDensity = opts.echoDensity == null ? 1 : opts.echoDensity; //1 = dense wash
 
     this.convolver = null;
     this.fallback = null;
@@ -697,7 +704,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     if(typeof ctx.createConvolver === 'function' && opts.parametric !== true){
       this.convolver = ctx.createConvolver();
       this.convolver.normalize = true;
-      this.setImpulse(this.generateImpulse(this.rt60, this.preDelay));
+      this.setImpulse(this.generateImpulse(
+        { low: this.rt60Low, mid: this.rt60Mid, high: this.rt60High }, this.preDelay, this.echoDensity));
       this.input.connect(this.convolver);
       this.convolver.connect(this.wet);
     } else {
@@ -712,25 +720,39 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return this;
   };
 
-  //Retune the room from baked probe params (rt60/preDelay at the listener — see
-  //bake/probe-field). Regenerating a convolver IR is not free, so small drifts are
-  //ignored: only a >8% rt60 move or a >5 ms pre-delay move rebuilds (trilerped probe
-  //fields change smoothly as you walk, so this fires on room CHANGES, not every frame).
-  //The parametric fallback just retunes its delay/feedback — cheap, no guard needed.
-  ReverbBus.prototype.setRoom = function(rt60, preDelay){
-    rt60 = Math.max(0.05, rt60 || 0.05);
+  //Retune the room from baked probe params at the listener (see bake/probe-field).
+  //rt60 = {low,mid,high} (v2) or a scalar (legacy — seeds all bands). echoDensity 0..1
+  //shapes the IR's early section (0 = sparse specular slapback taps, 1 = dense wash).
+  //Regenerating a convolver IR is not free, so small drifts are ignored: only a >8%
+  //move in any band, a >5 ms pre-delay move, or a >0.1 echoDensity move rebuilds
+  //(trilerped probe fields change smoothly as you walk, so this fires on room CHANGES,
+  //not every frame). The parametric fallback retunes its delay/feedback — cheap, no
+  //guard needed; it decays at the MID band and damps harder as rt60High falls off.
+  ReverbBus.prototype.setRoom = function(rt60, preDelay, echoDensity){
+    var bands = (rt60 != null && typeof rt60 === 'object') ? rt60 : { low: rt60, mid: rt60, high: rt60 };
+    var L = Math.max(0.05, bands.low || 0.05);
+    var M = Math.max(0.05, bands.mid || 0.05);
+    var H = Math.max(0.05, bands.high || 0.05);
     preDelay = Math.max(0, preDelay || 0);
+    var d = (echoDensity == null) ? this.echoDensity : Math.max(0, Math.min(1, echoDensity));
     if(this.convolver){
-      var dRt = Math.abs(rt60 - this.rt60), dPre = Math.abs(preDelay - this.preDelay);
-      if(dRt < this.rt60 * 0.08 && dPre < 0.005) return this;
-      this.rt60 = rt60; this.preDelay = preDelay;
-      this.setImpulse(this.generateImpulse(rt60, preDelay));
+      var rel = Math.max(Math.abs(L - this.rt60Low) / this.rt60Low,
+                         Math.abs(M - this.rt60Mid) / this.rt60Mid,
+                         Math.abs(H - this.rt60High) / this.rt60High);
+      var dPre = Math.abs(preDelay - this.preDelay), dDen = Math.abs(d - this.echoDensity);
+      if(rel < 0.08 && dPre < 0.005 && dDen < 0.1) return this;
+      this.rt60Low = L; this.rt60Mid = M; this.rt60High = H; this.rt60 = M;
+      this.preDelay = preDelay; this.echoDensity = d;
+      this.setImpulse(this.generateImpulse({ low: L, mid: M, high: H }, preDelay, d));
     } else if(this.fallback){
-      this.rt60 = rt60; this.preDelay = preDelay;
+      this.rt60Low = L; this.rt60Mid = M; this.rt60High = H; this.rt60 = M;
+      this.preDelay = preDelay; this.echoDensity = d;
       var delay = this.fallback.delay, fb = this.fallback.feedback;
       delay.delayTime.value = Math.max(0.02, preDelay);
-      var loops = Math.max(1, rt60 / delay.delayTime.value);
+      var loops = Math.max(1, M / delay.delayTime.value);
       fb.gain.value = Math.min(0.95, Math.pow(0.001, 1 / loops));
+      //Darker rooms (rt60High ≪ rt60Mid) damp the loop harder.
+      this.fallback.damp.frequency.value = 1000 + 5000 * Math.max(0.1, Math.min(1, H / M));
     }
     return this;
   };
@@ -740,23 +762,52 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return this;
   };
 
-  //Decaying-noise impulse response. Stereo, exponential envelope tuned so the tail
-  //reaches ~-60 dB at rt60 (amp factor ln(1000) ≈ 6.908). A short pre-delay of silence
-  //leads the tail. Deterministic enough for goldens; seeded-ish via Math.random is fine
-  //for an MVP (tests assert RT60/energy envelope, not exact samples).
-  ReverbBus.prototype.generateImpulse = function(rt60, preDelay){
+  //Decaying-noise impulse response, per-band (v2). Stereo. The noise is split into three
+  //bands with one-pole filters (low < ~250 Hz < mid < ~2.5 kHz < high) and each band gets
+  //its OWN exponential envelope tuned to reach ~-60 dB at its rt60 (amp factor ln(1000)
+  //≈ 6.908) — a mossy hollow's tail goes dark as it dies (rt60High ≪ rt60Low), a stone
+  //room stays bright to the end. echoDensity shapes the EARLY section (~first 120 ms):
+  //at 1 the wash starts dense (diffusing surfaces); toward 0 the early wash thins out
+  //and discrete slapback TAPS appear instead — the flat-cliff-wall echo. A short
+  //pre-delay of silence leads the tail. rt60 accepts {low,mid,high} or a scalar
+  //(legacy — all bands). Deterministic enough for goldens; tests assert per-band decay
+  //envelopes, not exact samples.
+  ReverbBus.prototype.generateImpulse = function(rt60, preDelay, echoDensity){
+    var bands = (rt60 != null && typeof rt60 === 'object') ? rt60 : { low: rt60, mid: rt60, high: rt60 };
+    var rtL = Math.max(0.05, bands.low || 1.8);
+    var rtM = Math.max(0.05, bands.mid || 1.8);
+    var rtH = Math.max(0.05, bands.high || 1.8);
+    var density = (echoDensity == null) ? 1 : Math.max(0, Math.min(1, echoDensity));
     var sr = this.ctx.sampleRate;
     var pre = Math.max(0, Math.floor((preDelay || 0) * sr));
-    var tail = Math.max(1, Math.floor((rt60 || 1.8) * sr));
+    var tail = Math.max(1, Math.floor(Math.max(rtL, rtM, rtH) * sr));
     var len = pre + tail;
     var buf = this.ctx.createBuffer(2, len, sr);
-    var decay = 6.908 / tail; //e^{-decay*n} hits ~1e-3 at n=tail
+    var dL = 6.908 / (rtL * sr), dM = 6.908 / (rtM * sr), dH = 6.908 / (rtH * sr);
+    //One-pole smoothing coefficients for the band split (low | mid | high shelves).
+    var kLow = 1 - Math.exp(-2 * Math.PI * 250 / sr);
+    var kMid = 1 - Math.exp(-2 * Math.PI * 2500 / sr);
+    var earlyN = Math.min(tail, Math.floor(0.12 * sr));   //the "echo character" window
     for(var ch = 0; ch < 2; ch++){
       var data = buf.getChannelData(ch);
       for(var i = 0; i < pre; i++) data[i] = 0;
+      var lp1 = 0, lp2 = 0;
       for(var n = 0; n < tail; n++){
-        var env = Math.exp(-decay * n);
-        data[pre + n] = (Math.random() * 2 - 1) * env;
+        var wht = Math.random() * 2 - 1;
+        lp1 += kLow * (wht - lp1);          //≤250 Hz
+        lp2 += kMid * (wht - lp2);          //≤2.5 kHz
+        var s = lp1 * Math.exp(-dL * n) + (lp2 - lp1) * Math.exp(-dM * n) + (wht - lp2) * Math.exp(-dH * n);
+        //Sparse rooms thin the early wash — the taps below carry the echo instead.
+        if(n < earlyN) s *= density + (1 - density) * 0.15;
+        data[pre + n] = s;
+      }
+      //Discrete specular taps for low-density rooms: up to 8 slapbacks spread over the
+      //early window, decaying with the mid band, alternating sign across channels for a
+      //little width. density 1 → none (pure wash).
+      var taps = Math.round((1 - density) * 8);
+      for(var k2 = 1; k2 <= taps; k2++){
+        var at = Math.floor(earlyN * k2 / (taps + 1));
+        data[pre + at] += Math.exp(-dM * at) * 0.8 * ((k2 + ch) & 1 ? -1 : 1);
       }
     }
     return buf;
@@ -992,10 +1043,12 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   };
 
   //Retune the shared reverb from baked probe params at the listener (bake/probe-field):
-  //rt60/preDelay reshape the tail, `wet` (the probe's reverbGain, 0..1) scales how much
-  //of the room you hear at all — an open field is ~0 (dry), a cave ~1.
-  Engine.prototype.setRoom = function(rt60, preDelay, wet){
-    this.reverb.setRoom(rt60, preDelay);
+  //rt60 ({low,mid,high} per the v2 contract, or a legacy scalar) + preDelay reshape the
+  //tail, `wet` (the probe's reverbGain, 0..1) scales how much of the room you hear at
+  //all — an open field is ~0 (dry), a cave ~1 — and `echoDensity` sets the early
+  //character (0 = sparse specular slapbacks, 1 = dense wash).
+  Engine.prototype.setRoom = function(rt60, preDelay, wet, echoDensity){
+    this.reverb.setRoom(rt60, preDelay, echoDensity);
     if(wet != null) this.reverb.setWet(Math.max(0, Math.min(1, wet)));
     return this;
   };
@@ -1115,6 +1168,16 @@ Echo.core.medium = Echo.core.medium || {};
 //Like the param schema, the table is ADDITIVE: append materials, never renumber. The
 //bake step resolves a painted material id → these coefficients; the runtime just reads.
 //
+//v2 (ABRDF-lite) adds two more surface properties per entry:
+//  scattering   scalar [0,1] — specular↔diffuse reflection character. 0 = mirror wall
+//               (distinct slapback), 1 = fully diffusing (echo smears into reverb tail).
+//               One scalar, not per-band: at 3-band coarseness macro-roughness is
+//               band-agnostic.
+//  transmission {low,mid,high} [0,1] — energy passing THROUGH ~1 m of the material
+//               (bake raises to thickness). Acoustic impedance lives HERE, as the
+//               transmission estimate — never as a separate authored knob, since
+//               absorption already encodes reflectivity.
+//
 //Pure data + math, no Web Audio.
 
 Echo.core = Echo.core || {};
@@ -1124,18 +1187,19 @@ Echo.core.medium = Echo.core.medium || {};
 
   //absorption[low, mid, high] in [0,1]. Sources: typical architectural-acoustics
   //coefficients, rounded — good enough for game ambience, refine per project.
+  //MIRRORED by a-faraway-land src/js/core/acoustics.js — keep values byte-identical.
   var TABLE = {
-    rock:    { low: 0.02, mid: 0.03, high: 0.04 }, //hard, bright, reflective
-    stone:   { low: 0.02, mid: 0.03, high: 0.05 },
-    sand:    { low: 0.15, mid: 0.40, high: 0.60 },
-    soil:    { low: 0.15, mid: 0.45, high: 0.65 },
-    grass:   { low: 0.20, mid: 0.55, high: 0.75 },
-    moss:    { low: 0.35, mid: 0.70, high: 0.90 }, //soft, dark, dead
-    snow:    { low: 0.45, mid: 0.75, high: 0.90 },
-    wood:    { low: 0.10, mid: 0.10, high: 0.12 },
-    foliage: { low: 0.10, mid: 0.40, high: 0.70 },
-    water:   { low: 0.01, mid: 0.02, high: 0.02 }, //very reflective surface
-    default: { low: 0.10, mid: 0.20, high: 0.30 }
+    rock:    { low: 0.02, mid: 0.03, high: 0.04, scattering: 0.60, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //rough outcrop: hard but diffusing
+    stone:   { low: 0.02, mid: 0.03, high: 0.05, scattering: 0.15, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //dressed/flat: the slapback surface
+    sand:    { low: 0.15, mid: 0.40, high: 0.60, scattering: 0.35, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
+    soil:    { low: 0.15, mid: 0.45, high: 0.65, scattering: 0.40, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
+    grass:   { low: 0.20, mid: 0.55, high: 0.75, scattering: 0.50, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
+    moss:    { low: 0.35, mid: 0.70, high: 0.90, scattering: 0.55, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //soft, dark, dead
+    snow:    { low: 0.45, mid: 0.75, high: 0.90, scattering: 0.45, transmission: { low: 0.05, mid: 0.02, high: 0.00 } },
+    wood:    { low: 0.10, mid: 0.10, high: 0.12, scattering: 0.25, transmission: { low: 0.30, mid: 0.20, high: 0.10 } }, //the thin-wall bass leak
+    foliage: { low: 0.10, mid: 0.40, high: 0.70, scattering: 0.80, transmission: { low: 0.85, mid: 0.60, high: 0.35 } }, //hedges barely block, bass least
+    water:   { low: 0.01, mid: 0.02, high: 0.02, scattering: 0.10, transmission: { low: 0.02, mid: 0.01, high: 0.01 } }, //flat + huge impedance mismatch
+    default: { low: 0.10, mid: 0.20, high: 0.30, scattering: 0.40, transmission: { low: 0.10, mid: 0.05, high: 0.02 } }
   };
 
   M.MATERIALS = TABLE;
@@ -1145,8 +1209,14 @@ Echo.core.medium = Echo.core.medium || {};
   };
 
   //Register/override a material (e.g. the bake step injecting project-specific surfaces).
+  //scattering/transmission are optional; unset falls back to the default entry's values
+  //so pre-v2 callers keep working.
   M.registerMaterial = function(name, coeffs){
-    TABLE[name] = { low: coeffs.low, mid: coeffs.mid, high: coeffs.high };
+    TABLE[name] = {
+      low: coeffs.low, mid: coeffs.mid, high: coeffs.high,
+      scattering: coeffs.scattering != null ? coeffs.scattering : TABLE.default.scattering,
+      transmission: coeffs.transmission || TABLE.default.transmission
+    };
     return TABLE[name];
   };
 
@@ -1731,16 +1801,27 @@ Echo.core.bake = Echo.core.bake || {};
 
 (function(B){
 
-  B.PROBE_FORMAT_VERSION = 1;
+  B.PROBE_FORMAT_VERSION = 2;
 
   //A baked probe field. Shape (the contract):
   //  {
   //    version, bounds:{min:{x,y,z}, max:{x,y,z}}, dims:{nx,ny,nz},   //regular grid
   //    probes: Float32Array | [ ProbeData, … ]  // length nx*ny*nz, x-fastest then y then z
   //  }
-  //ProbeData per cell (the per-location acoustic params the runtime interpolates):
-  //  { rt60, preDelay, reverbGain, lpfCutoff, occlusion, arrival:{x,y,z} }
-  B.PROBE_FIELDS = ['rt60', 'preDelay', 'reverbGain', 'lpfCutoff', 'occlusion', 'arrivalX', 'arrivalY', 'arrivalZ'];
+  //Fields per cell (v2 — the ABRDF-lite fingerprint the runtime interpolates):
+  //  rt60Low/Mid/High  per-band reverb decay (s) — a soft room dies fast up top
+  //                    (rt60High < rt60Low), a stone room rings everywhere
+  //  preDelay          first-reflection delay (s)
+  //  reverbGain        room wetness 0..1 (open field ≈ 0, cave ≈ 1)
+  //  echoDensity       reflection character 0..1: 0 = specular walls → sparse slapback
+  //                    taps in the IR's early section, 1 = diffusing surfaces → dense wash
+  //  occLow/Mid/High   per-band enclosure/occlusion 0..1 — transmission-aware, so a thin
+  //                    wooden wall reads occLow < occHigh (bass leaks through)
+  //  arrivalX/Y/Z      dominant open direction (out of the cave mouth); zero = isotropic
+  //v1 (rt60/lpfCutoff/scalar occlusion) was replaced wholesale pre-release; loaders
+  //version-check and degrade to "no baked acoustics" on mismatch.
+  B.PROBE_FIELDS = ['rt60Low', 'rt60Mid', 'rt60High', 'preDelay', 'reverbGain', 'echoDensity',
+                    'occLow', 'occMid', 'occHigh', 'arrivalX', 'arrivalY', 'arrivalZ'];
 
   //Validate a probe field's basic shape. Returns {ok, error}.
   B.validate = function(field){
@@ -1866,43 +1947,62 @@ Echo.core.bake = Echo.core.bake || {};
     });
   };
 
-  //The full acoustic fingerprint at p. `out` is reused when given (per-frame, no GC).
+  //The full acoustic fingerprint at p (v2 fields). `out` is reused when given (per-frame,
+  //no GC).
   PF.sampleAt = function(field, p, out){
     out = out || {};
-    out.rt60       = PF.valueAt(field, p, 'rt60');
-    out.preDelay   = PF.valueAt(field, p, 'preDelay');
-    out.reverbGain = PF.valueAt(field, p, 'reverbGain');
-    out.lpfCutoff  = PF.valueAt(field, p, 'lpfCutoff');
-    out.occlusion  = PF.valueAt(field, p, 'occlusion');
-    out.arrivalX   = PF.valueAt(field, p, 'arrivalX');
-    out.arrivalY   = PF.valueAt(field, p, 'arrivalY');
-    out.arrivalZ   = PF.valueAt(field, p, 'arrivalZ');
+    out.rt60Low     = PF.valueAt(field, p, 'rt60Low');
+    out.rt60Mid     = PF.valueAt(field, p, 'rt60Mid');
+    out.rt60High    = PF.valueAt(field, p, 'rt60High');
+    out.preDelay    = PF.valueAt(field, p, 'preDelay');
+    out.reverbGain  = PF.valueAt(field, p, 'reverbGain');
+    out.echoDensity = PF.valueAt(field, p, 'echoDensity');
+    out.occLow      = PF.valueAt(field, p, 'occLow');
+    out.occMid      = PF.valueAt(field, p, 'occMid');
+    out.occHigh     = PF.valueAt(field, p, 'occHigh');
+    out.arrivalX    = PF.valueAt(field, p, 'arrivalX');
+    out.arrivalY    = PF.valueAt(field, p, 'arrivalY');
+    out.arrivalZ    = PF.valueAt(field, p, 'arrivalZ');
     return out;
   };
 
   //Pairwise-ish occlusion between the listener (pre-sampled) and a source position —
-  //the |Δ enclosure| heuristic documented in the header. 0 = clear, 1 = fully sealed off.
-  PF.occlusionDelta = function(field, listenerSample, sourcePos){
-    if(!field || !listenerSample || !sourcePos) return 0;
-    var d = PF.valueAt(field, sourcePos, 'occlusion') - listenerSample.occlusion;
-    if(d < 0) d = -d;
-    return d > 1 ? 1 : d;
+  //the |Δ enclosure| heuristic documented in the header, now PER BAND (the bake's
+  //occlusion is transmission-aware, so a thin wooden wall gives dLow < dHigh: bass
+  //passes, hiss doesn't). `out` is reused when given (per-source per-frame, no GC).
+  PF.occlusionDelta = function(field, listenerSample, sourcePos, out){
+    out = out || {};
+    if(!field || !listenerSample || !sourcePos){ out.low = out.mid = out.high = 0; return out; }
+    var l = PF.valueAt(field, sourcePos, 'occLow')  - listenerSample.occLow;
+    var m = PF.valueAt(field, sourcePos, 'occMid')  - listenerSample.occMid;
+    var h = PF.valueAt(field, sourcePos, 'occHigh') - listenerSample.occHigh;
+    if(l < 0) l = -l; if(m < 0) m = -m; if(h < 0) h = -h;
+    out.low = l > 1 ? 1 : l; out.mid = m > 1 ? 1 : m; out.high = h > 1 ? 1 : h;
+    return out;
   };
 
   //Fold baked acoustics into ONE resolved param slot (after Emitter.toSlot, before/with
-  //the medium percept — same idiom as medium.applySlot):
-  //  · occlusion duck: gain × (1 − 0.85·occ), LPF slides toward 1.2 kHz
+  //the medium percept — same idiom as medium.applySlot). occ = {low,mid,high} deltas:
+  //  · gain duck from the mean of the LOW+MID deltas — a bass-transparent wall ducks
+  //    less overall (the leaking lows carry the level)…
+  //  · …while the LPF slides toward 1.2 kHz by the HIGH delta — highs die first, so the
+  //    same wall reads as a muffled bassy thump, not just "quieter".
   //  · room wetness: the listener's baked reverbGain raises the source's reverbSend
   //    (occluded sources reach the room's reverb less — they're not in the room).
+  //The slot schema is untouched (still gain + one LPF per source) — the bands collapse
+  //here, so the thread contract doesn't change.
   PF.applySlot = function(floats, base, occ, listenerSample){
     var T = Echo.core.thread, F = T.FIELD;
-    if(occ > 0){
-      floats[base + F.gain] *= (1 - OCC_GAIN_CUT * occ);
+    var oGain = occ ? (occ.low + occ.mid) * 0.5 : 0;
+    var oHigh = occ ? occ.high : 0;
+    if(oGain > 0) floats[base + F.gain] *= (1 - OCC_GAIN_CUT * oGain);
+    if(oHigh > 0){
       var lpf = floats[base + F.lpfCutoff];
-      if(lpf > OCC_LPF_FLOOR) floats[base + F.lpfCutoff] = lpf + (OCC_LPF_FLOOR - lpf) * occ;
+      if(lpf > OCC_LPF_FLOOR) floats[base + F.lpfCutoff] = lpf + (OCC_LPF_FLOOR - lpf) * oHigh;
     }
     if(listenerSample){
-      var send = floats[base + F.reverbSend], room = listenerSample.reverbGain * (1 - OCC_WET_CUT * (occ || 0));
+      var oMid = occ ? occ.mid : 0;
+      var send = floats[base + F.reverbSend], room = listenerSample.reverbGain * (1 - OCC_WET_CUT * oMid);
       if(room > send) floats[base + F.reverbSend] = room > 1 ? 1 : room;
     }
     return floats;
@@ -2015,7 +2115,8 @@ Echo.core.worker = Echo.core.worker || {};
       e.toSlot(floats, base, this.listener, this.env);
       if(probe && floats[base + flagIdx]){
         src.x = floats[base + F.posX] + lp.x; src.y = floats[base + F.posY] + lp.y; src.z = floats[base + F.posZ] + lp.z;
-        PF.applySlot(floats, base, PF.occlusionDelta(pf, probe, src), probe);
+        PF.applySlot(floats, base,
+          PF.occlusionDelta(pf, probe, src, this._occScratch || (this._occScratch = {})), probe);
       }
       if(med && MED && MED.applySlot) MED.applySlot(floats, base, med, amt); //global percept
     }
@@ -2239,7 +2340,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       this._roomT += dt;
       if(this.engine.setRoom && this._roomT > 0.25){
         this._roomT = 0;
-        this.engine.setRoom(probe.rt60, probe.preDelay, probe.reverbGain);
+        this._roomBands = this._roomBands || {};
+        this._roomBands.low = probe.rt60Low; this._roomBands.mid = probe.rt60Mid; this._roomBands.high = probe.rt60High;
+        this.engine.setRoom(this._roomBands, probe.preDelay, probe.reverbGain, probe.echoDensity);
       }
     }
 
@@ -2284,7 +2387,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     s.x = this.floats[base + F.posX] + this.listenerPos.x;
     s.y = this.floats[base + F.posY] + this.listenerPos.y;
     s.z = this.floats[base + F.posZ] + this.listenerPos.z;
-    PF.applySlot(this.floats, base, PF.occlusionDelta(this.probeField, probe, s), probe);
+    PF.applySlot(this.floats, base,
+      PF.occlusionDelta(this.probeField, probe, s, this._occScratch || (this._occScratch = {})), probe);
   };
 
   //--- duck-typed pose readers ----------------------------------------------
@@ -2745,6 +2849,8 @@ Echo.runtime = Echo.runtime || {};
     this._lastOrient = null;
     this._lastMedium = null;   //{ name, amount }
     this._lastEnv = null;
+    this._lastProbeField = null;
+    this._roomAt = 0;          //last reverb-bus retune timestamp (ms) — see _loop
   }
 
   //Single place every path funnels through to push a frame at the native graph. Also fires
@@ -2808,6 +2914,13 @@ Echo.runtime = Echo.runtime || {};
     } else {
       //No Worker: resolve on the main thread, straight into our own snapshot buffer.
       this.resolver = new Echo.core.worker.PhysicsResolver({ maxSources: this.maxSources });
+      //Replay driver state set before start() — or before a stop()/start() cycle, which
+      //discards the previous resolver (mirrors _fallbackToMainThread's resume).
+      this.resolver.setListener(this._lastListenerPos);
+      if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
+      if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
+      if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
+      if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
     }
 
     var boot = Promise.resolve();
@@ -2858,6 +2971,19 @@ Echo.runtime = Echo.runtime || {};
         //needed — there's no other writer). LocalSnapshot.read() would return _latest,
         //which is only set cross-thread, so use .floats.
         var num = self.resolver.resolve(self.transport.snapshot);
+        //Baked acoustics: the resolver samples the listener's room fingerprint each
+        //resolve (probeSample); the reverb bus lives with the AudioContext, so WE retune
+        //it — at ~4 Hz like the three-adapter (setRoom self-guards small drifts).
+        var ps = self.resolver.probeSample;
+        if(ps && self.engine.setRoom){
+          var nowMs = Date.now();
+          if(nowMs - self._roomAt > 250){
+            self._roomAt = nowMs;
+            self._roomBands = self._roomBands || {};
+            self._roomBands.low = ps.rt60Low; self._roomBands.mid = ps.rt60Mid; self._roomBands.high = ps.rt60High;
+            self.engine.setRoom(self._roomBands, ps.preDelay, ps.reverbGain, ps.echoDensity);
+          }
+        }
         self._apply(self.transport.snapshot.floats, num);
       } else if(self.reader){
         var n = self.reader.read();
@@ -2889,6 +3015,7 @@ Echo.runtime = Echo.runtime || {};
     if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
     if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
     if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
+    if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
     if(this._lastOrient) this.engine.setListener({ x: 0, y: 0, z: 0 }, this._lastOrient);
     this._loop();
     return this;
@@ -2916,6 +3043,18 @@ Echo.runtime = Echo.runtime || {};
     this._lastEnv = env;
     if(this.worker) this.worker.postMessage({ cmd: 'env', env: env });
     else if(this.resolver) this.resolver.setEnv(env);
+    return this;
+  };
+
+  //Baked acoustic probe field (bake/probe-field.fromPacked output). No-worker path: the
+  //resolver folds per-source occlusion each resolve and the loop above retunes the reverb
+  //bus from its listener sample. Worker path: posted as a structured clone (the packed
+  //Float32Array survives intact); physics-worker adoption is a forward note — the editor's
+  //audition (no-worker) is the first consumer.
+  ThreadedEngine.prototype.setProbeField = function(field){
+    this._lastProbeField = field || null;
+    if(this.worker) this.worker.postMessage({ cmd: 'probeField', field: field });
+    else if(this.resolver) this.resolver.setProbeField(field);
     return this;
   };
 
