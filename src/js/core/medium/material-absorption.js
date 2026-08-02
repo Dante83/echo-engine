@@ -32,12 +32,24 @@ Echo.core.medium = Echo.core.medium || {};
   //absorption[low, mid, high] in [0,1]. Sources: typical architectural-acoustics
   //coefficients, rounded — good enough for game ambience, refine per project.
   //MIRRORED by a-faraway-land src/js/core/acoustics.js — keep values byte-identical.
+  //
+  //grass.scattering was 0.50 until 2026-07-31, authored by ear. It does not hold up.
+  //Scattering is the fraction of reflected energy leaving the specular direction, and
+  //a surface only scatters off relief comparable to the wavelength (Rayleigh: RMS
+  //height ≳ λ/8, i.e. 17 cm at 250 Hz, 4 cm at 1 kHz). Turf has millimetres. Driving
+  //TextureBuilder's derivation over the real grass packs returns 0.05–0.06 at EVERY
+  //displacement scale from 0.05 m to 0.5 m — it is not merely low, it is insensitive
+  //to relief, so no plausible authoring makes grass a diffuser. What actually makes a
+  //meadow sound like a meadow is ABSORPTION (the low/mid/high above, which the
+  //CNOSSOS-derived work supports and would push higher still), not diffusion. 0.08
+  //rather than the 0.05 floor because real grassland carries tussocks and hollows the
+  //texture does not encode. See GROUND-ABSORPTION-SOURCES.md.
   var TABLE = {
     rock:    { low: 0.02, mid: 0.03, high: 0.04, scattering: 0.60, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //rough outcrop: hard but diffusing
     stone:   { low: 0.02, mid: 0.03, high: 0.05, scattering: 0.15, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //dressed/flat: the slapback surface
     sand:    { low: 0.15, mid: 0.40, high: 0.60, scattering: 0.35, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
     soil:    { low: 0.15, mid: 0.45, high: 0.65, scattering: 0.40, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
-    grass:   { low: 0.20, mid: 0.55, high: 0.75, scattering: 0.50, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
+    grass:   { low: 0.20, mid: 0.55, high: 0.75, scattering: 0.08, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //absorbs, does not diffuse — see note
     moss:    { low: 0.35, mid: 0.70, high: 0.90, scattering: 0.55, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //soft, dark, dead
     snow:    { low: 0.45, mid: 0.75, high: 0.90, scattering: 0.45, transmission: { low: 0.05, mid: 0.02, high: 0.00 } },
     wood:    { low: 0.10, mid: 0.10, high: 0.12, scattering: 0.25, transmission: { low: 0.30, mid: 0.20, high: 0.10 } }, //the thin-wall bass leak
