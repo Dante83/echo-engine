@@ -20,8 +20,10 @@
 //a cave while you stand outside (or vice versa) → delta ~1, muffled (correct); both in
 //the open → 0 (correct). The one case it misses is two DIFFERENT enclosures with equal
 //enclosure values — acceptable for v0.1, and strictly better than no occlusion at all.
-//Listener-attached emitters (head-locked ambience/UI) must be EXEMPTED by the caller —
-//they have no meaningful world position.
+//Head-locked ambience/UI has no meaningful world position, so it is EXEMPTED HERE rather
+//than by every caller: applySlot leaves any slot carrying thread.FLAG_DRY untouched. The
+//emitter owns that decision (ListenerAttachedEmitter/AreaEmitter set it by default), which
+//is why there is no kind check in this file — a dry point source is equally valid.
 
 Echo.core = Echo.core || {};
 Echo.core.bake = Echo.core.bake || {};
@@ -117,6 +119,8 @@ Echo.core.bake = Echo.core.bake || {};
   //here, so the thread contract doesn't change.
   PF.applySlot = function(floats, base, occ, listenerSample){
     var T = Echo.core.thread, F = T.FIELD;
+    //Dry sources sit outside the room entirely — no duck, no LPF slide, no wetness raise.
+    if(floats[base + F.flags] & T.FLAG_DRY) return floats;
     var oGain = occ ? (occ.low + occ.mid) * 0.5 : 0;
     var oHigh = occ ? occ.high : 0;
     if(oGain > 0) floats[base + F.gain] *= (1 - OCC_GAIN_CUT * oGain);

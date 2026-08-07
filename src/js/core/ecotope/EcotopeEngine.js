@@ -23,6 +23,9 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     this.rng = opts.rng || Math.random;       //injectable for deterministic tests
     this.maxConcurrent = opts.maxConcurrent || 16; //global one-shot voice budget
     this._live = 0;                            //currently-sounding one-shots (host reports back)
+    //Strict mode: a pool tagged with a time/weather the host never reports goes SILENT
+    //instead of firing unconditionally. Off by default — see core/conditions' header.
+    this._condOpts = { requireContext: !!opts.requireContext };
   }
 
   //pool = {
@@ -33,6 +36,9 @@ Echo.core.ecotope = Echo.core.ecotope || {};
   EcotopeEngine.prototype.addPool = function(pool){
     pool._timer = 0;
     pool._next = this._interval(pool);
+    //A pool's biome/timeOfDay/weather IS a condition block; shape it once at add time so
+    //_matches allocates nothing per frame.
+    pool._cond = { biome: pool.biome, timeOfDay: pool.timeOfDay, weather: pool.weather };
     this.pools.push(pool);
     return this;
   };
@@ -59,7 +65,9 @@ Echo.core.ecotope = Echo.core.ecotope || {};
       if(sp.probability != null && this.rng() > sp.probability) continue; //rolled a rest
       var entry = this._pick(p.entries);
       if(!entry) continue;
-      out.push(this._descriptor(p, entry, sp, ctx));
+      //null = a mask-anchored pool that couldn't find a spot inside its region this tick.
+      var desc = this._descriptor(p, entry, sp, ctx);
+      if(desc) out.push(desc);
     }
     return out;
   };
@@ -72,11 +80,14 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     return lo + this.rng() * (hi - lo);
   };
 
+  //Delegates to core/conditions — the same AND/OR rule placed emitters and music use, so
+  //there is exactly one definition of "audible right now". A pool's biome/timeOfDay/weather
+  //IS a condition block; it just lives at the pool's top level for historical reasons.
+  //requireContext defaults false, preserving the original permissive behaviour byte for byte.
   EcotopeEngine.prototype._matches = function(p, ctx){
-    if(p.biome != null && ctx.biome != null && p.biome !== ctx.biome) return false;
-    if(p.timeOfDay && ctx.timeOfDay != null && p.timeOfDay.indexOf(ctx.timeOfDay) < 0) return false;
-    if(p.weather && ctx.weather != null && p.weather.indexOf(ctx.weather) < 0) return false;
-    return true;
+    var C = Echo.core.conditions;
+    var cond = p._cond || { biome: p.biome, timeOfDay: p.timeOfDay, weather: p.weather };
+    return C.matches(cond, ctx, this._condOpts);
   };
 
   EcotopeEngine.prototype._pick = function(entries){
@@ -96,24 +107,63 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     return rng2[0] + this.rng() * (rng2[1] - rng2[0]);
   };
 
-  //Scatter a one-shot on a ring around the listener at a random azimuth/elevation/radius.
+  //Scatter a one-shot on a ring at a random azimuth/elevation/radius — around WHAT is
+  //`spawn.anchor`:
+  //
+  //  'listener' (default) — a ring around the player. Ambience that should follow you: the
+  //                         forest is always chirping somewhere nearby. Unchanged behaviour.
+  //  'point'              — a ring around the pool's own `position`. This is what an AUTHORED
+  //                         emitter with an interval trigger becomes: a specific bird in a
+  //                         specific tree, firing every few seconds, jittered so it never
+  //                         repeats from exactly the same spot.
+  //  'mask'               — somewhere inside a painted region near the listener. Rejection
+  //                         sampling against `coverageAt`, bounded so a sparse mask can't
+  //                         spin; falls back to the listener anchor if it can't find a spot.
+  //
+  //The 'listener' path is byte-identical to before — same rng draws in the same order — so
+  //existing worlds and the deterministic-scatter test are untouched.
+  var MASK_TRIES = 8;
+  function _vec(v, fallback){
+    if(!v) return fallback;
+    if(Array.isArray(v)) return { x: v[0], y: v[1], z: v[2] };
+    return v;
+  }
   EcotopeEngine.prototype._descriptor = function(p, entry, sp, ctx){
     var listener = ctx.listener || { position: { x: 0, y: 0, z: 0 } };
     var lp = listener.position || { x: 0, y: 0, z: 0 };
+    //Manifest positions are arrays ([x,y,z], the soundscape.json convention) while runtime
+    //ones are {x,y,z} — accept both, exactly as emitters/Emitter's vec() does, or a pool read
+    //straight from a manifest silently scatters around NaN.
+    var anchor = sp.anchor === 'point' ? _vec(p.position, lp) : lp;
     var radius = this._range(sp.scatter, 5);
     var az = this.rng() * Math.PI * 2;
     var elev = this._range(sp.elevation, 0) * Math.PI / 180;
     var ce = Math.cos(elev);
+    var pos = {
+      x: anchor.x + radius * ce * Math.sin(az),
+      y: anchor.y + radius * Math.sin(elev),
+      z: anchor.z - radius * ce * Math.cos(az)
+    };
+    //Mask anchor: keep re-rolling until the point lands inside the painted region. Draws
+    //happen AFTER the common ones above so the other two anchors keep their rng sequence.
+    if(sp.anchor === 'mask' && typeof ctx.coverageAt === 'function'){
+      var thresh = sp.maskThreshold == null ? 0.15 : sp.maskThreshold;
+      var ok = ctx.coverageAt(p.maskId, pos) > thresh;
+      for(var t = 0; !ok && t < MASK_TRIES; t++){
+        var r2 = this._range(sp.scatter, 5), a2 = this.rng() * Math.PI * 2;
+        pos.x = lp.x + r2 * Math.sin(a2);
+        pos.z = lp.z - r2 * Math.cos(a2);
+        pos.y = lp.y;
+        ok = ctx.coverageAt(p.maskId, pos) > thresh;
+      }
+      if(!ok) return null;   //nowhere in range is inside the region — stay quiet this tick
+    }
     return {
       poolId: p.id,
       assetId: entry.assetId,
       volume: this._range(entry.volume, 1),
       playbackRate: this._range(entry.pitch, 1),
-      position: {
-        x: lp.x + radius * ce * Math.sin(az),
-        y: lp.y + radius * Math.sin(elev),
-        z: lp.z - radius * ce * Math.cos(az)
-      }
+      position: pos
     };
   };
 

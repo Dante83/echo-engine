@@ -133,6 +133,8 @@ Echo.runtime = Echo.runtime || {};
       if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
       if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
       if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
+      if(this._lastLos) this.resolver.setLineOfSight(this._lastLos);
+      if(this._lastMasks) this.resolver.setMasks(this._lastMasks);
     }
 
     var boot = Promise.resolve();
@@ -228,6 +230,8 @@ Echo.runtime = Echo.runtime || {};
     if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
     if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
     if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
+    if(this._lastLos) this.resolver.setLineOfSight(this._lastLos);
+    if(this._lastMasks) this.resolver.setMasks(this._lastMasks);
     if(this._lastOrient) this.engine.setListener({ x: 0, y: 0, z: 0 }, this._lastOrient);
     this._loop();
     return this;
@@ -270,6 +274,126 @@ Echo.runtime = Echo.runtime || {};
     return this;
   };
 
+  //Ecotope scatter on the threaded path. The engine decides what fires; EcotopeHost turns
+  //that into voices. Wiring it here is what makes interval/jitter AUDITIONABLE — the editor
+  //drives this class, not the SceneAdapter, so before this the authored randomness could
+  //only be heard after shipping.
+  //
+  //Transients are merged into the emitter list posted to the resolver, so they resolve
+  //through the exact same slot pipeline as placed emitters (distance, occlusion, LoS, room).
+  ThreadedEngine.prototype.setEcotope = function(engine, ports){
+    var self = this;
+    if(!engine){ this._ecoHost = null; this._ecoTransients = null; return this; }
+    this._ecoHost = new Echo.runtime.EcotopeHost({
+      engine: engine,
+      ports: ports || {
+        //Default ports: transients ride the emitter list rather than owning voice slots, so
+        //there is no separate budget to keep in sync.
+        allocId:   function(){ return self._ecoSeq = (self._ecoSeq || 0) + 1; },
+        releaseId: function(){},
+        spawn:     function(){},
+        free:      function(){},
+        resolve:   function(assetId){ return self._ecoResolve ? self._ecoResolve(assetId) : true; },
+        publish:   function(live){ self._ecoTransients = live; }
+      }
+    });
+    return this;
+  };
+
+  //Advance ecotope by dt. `resolve` answers "is this asset ready" (return true when the host
+  //streams by id and has no buffer object to offer).
+  ThreadedEngine.prototype.tickEcotope = function(dt, ctx, resolve){
+    if(!this._ecoHost) return null;
+    this._ecoResolve = resolve || null;
+    return this._ecoHost.tick(dt, ctx, this._lastListenerPos);
+  };
+
+  //The live ecotope one-shots as emitter descriptors, for merging into setEmitters().
+  ThreadedEngine.prototype.ecotopeEmitters = function(){
+    var live = this._ecoTransients;
+    if(!live || !live.length) return null;
+    var out = [];
+    for(var i = 0; i < live.length; i++){
+      var o = live[i];
+      out.push({ kind: 'point', id: o.id, assetId: o.assetId, position: o.position,
+                 volume: o.volume, playbackRate: o.playbackRate, refDistance: 1, loop: false });
+    }
+    return out;
+  };
+
+  //Painted soundscape masks (core/masks) for area-emitter beds. The plain data crosses the
+  //thread boundary fine; the SAMPLER is rebuilt resolver-side because functions cannot.
+  ThreadedEngine.prototype.setMasks = function(set){
+    this._lastMasks = set || null;
+    if(this.worker) this.worker.postMessage({ cmd: 'masks', masks: set });
+    else if(this.resolver) this.resolver.setMasks(set);
+    return this;
+  };
+
+  //One streamed mask tile. Masks are TILED, so setMasks posts what is essentially a header
+  //and the tiles follow as the listener moves — a worker that only ever saw the header would
+  //sample every bed as unpainted. On the main-thread path the resolver shares the very same
+  //set object and has already got the tile, so this is a cheap no-op there.
+  ThreadedEngine.prototype.setMaskTile = function(maskId, tileIdx, pixels){
+    if(this.worker) this.worker.postMessage({ cmd: 'maskTile', maskId: maskId, tileIdx: tileIdx, pixels: pixels });
+    else if(this.resolver) this.resolver.putMaskTile(maskId, tileIdx, pixels);
+    return this;
+  };
+
+  //Sequenced beds (music / radio). Same reason setEcotope lives here: the EDITOR drives this
+  //class and never touches SceneAdapter, so a playlist wired only into the adapter would be
+  //silent while authoring and fine in the build. Both hosts bind it.
+  ThreadedEngine.prototype.setPlaylists = function(entries, ports, rng){
+    if(!entries || !entries.length){ this._playlistHost = null; this._plVoices = null; return this; }
+    var self = this;
+    ports = ports || {};
+    //Wrap (rather than require) the publish port, so a caller that only cares about
+    //scheduling still gets its voices kept alive. Nothing published = nothing writing the
+    //param slot = a track that plays for 0.25 s — see PlaylistHost's header.
+    var userPublish = ports.publish;
+    ports.publish = function(live){
+      self._plVoices = live;
+      if(userPublish) userPublish(live);
+    };
+    this._playlistHost = new Echo.runtime.PlaylistHost({ ports: ports });
+    this._playlistHost.setPlaylists(entries, rng);
+    return this;
+  };
+
+  ThreadedEngine.prototype.tickPlaylists = function(dt, ctx){
+    if(this._playlistHost) this._playlistHost.tick(dt, ctx);
+    return this;
+  };
+
+  //The live playlist voices as emitter descriptors, for merging into setEmitters() — the
+  //exact counterpart of ecotopeEmitters(), and for the same reason.
+  //
+  //They are AREA emitters on the playlist's own mask, so a music bed resolves through the
+  //identical pipeline a `mix` bed does: coverage-scaled gain, occlusion, line of sight, the
+  //baked room, and the arrival aim. Before this the voices had no slot at all and Engine's
+  //spawn grace freed them a quarter of a second after they started.
+  ThreadedEngine.prototype.playlistEmitters = function(){
+    var live = this._plVoices;
+    return (live && live.length) ? live : null;
+  };
+
+  //Pairwise line-of-sight inputs (core/los). Needs no bake — a hill occludes whether or not
+  //anyone has pressed Bake.
+  //
+  //MAIN-THREAD PATH ONLY for `heightAt`: it is a function, and functions do not survive
+  //postMessage. On the worker path the boxes (plain data) still cross; terrain LoS silently
+  //stays main-thread. The editor's audition runs {worker:false}, so it gets both.
+  ThreadedEngine.prototype.setLineOfSight = function(opts){
+    this._lastLos = opts || null;
+    if(this.worker){
+      var o = opts || {};
+      this.worker.postMessage({ cmd: 'lineOfSight', boxes: o.boxes || null, samples: o.samples || 24 });
+    } else if(this.resolver){
+      this.resolver.setLineOfSight(opts);
+    }
+    return this;
+  };
+
   //Global medium percept (e.g. underwater). `presetName` is a key on Echo.core.medium
   //('UNDERWATER') so it survives the thread boundary as a string; null clears to air.
   ThreadedEngine.prototype.setMedium = function(presetName, amount){
@@ -281,7 +405,8 @@ Echo.runtime = Echo.runtime || {};
 
   //Spawning audio buffers always happens main-thread (the native graph lives here).
   ThreadedEngine.prototype.spawn = function(sourceId, buffer, opts){ return this.engine.spawn(sourceId, buffer, opts); };
-  ThreadedEngine.prototype.free = function(sourceId){ this.engine.free(sourceId); return this; };
+  ThreadedEngine.prototype.spawnStream = function(sourceId, mediaEl, opts){ return this.engine.spawnStream(sourceId, mediaEl, opts); };
+  ThreadedEngine.prototype.free = function(sourceId, fadeSec){ this.engine.free(sourceId, fadeSec); return this; };
 
   ThreadedEngine.prototype.stop = function(){
     this._running = false;

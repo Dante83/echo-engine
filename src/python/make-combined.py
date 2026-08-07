@@ -41,6 +41,18 @@ JS_FILES = [
     'core/medium/material-absorption.js',
     'core/medium/underwater.js',
 
+    #Shared "is this audible right now" rule — ecotope pools, placed emitters and music
+    #playlists all delegate to it, so it must load before all three.
+    'core/conditions/Conditions.js',
+
+    #Painted soundscape masks — the read half of a-faraway-land's bed regions. Must load
+    #before emitters/AreaEmitter's host binds a sampler onto it.
+    'core/masks/CoverageMask.js',
+
+    #Pairwise line-of-sight (terrain heightfield + object boxes) — the 'what is between us'
+    #answer the baked ENCLOSURE field structurally cannot give. Needs no bake.
+    'core/los/LineOfSight.js',
+
     #Phase 3 — emitter taxonomy (point deep; others stubbed behind frozen interfaces).
     'core/emitters/Emitter.js',
     'core/emitters/PointEmitter.js',
@@ -51,6 +63,17 @@ JS_FILES = [
 
     #Phase 5 — procedural ecotope rules engine (early slice).
     'core/ecotope/EcotopeEngine.js',
+
+    #Sequenced beds: music / radio over a painted region. Pure rules engine, same shape as
+    #EcotopeEngine — it decides what plays next and on which crossfade slot, never touching
+    #Web Audio. Its host is below, beside EcotopeHost.
+    'core/playlist/Playlist.js',
+
+    #Endless audio: a short recording made to run forever without repeating. Both are PURE —
+    #the analysis that feeds them is an offline bake in a-faraway-land, and what ships is a
+    #small descriptor. SourceVoice.playTexture is the consumer.
+    'core/texture/GrainGraph.js',
+    'core/texture/TextureStats.js',
 
     #Phase 4 — baked acoustics: the frozen contract + the consumption half
     #(a-faraway-land's SoundProbeBake produces the fields this side drinks).
@@ -69,6 +92,14 @@ JS_FILES = [
     'runtime/streaming/SoundscapeStreamer.js',
     #Host that orchestrates the Worker + Worklet + native Engine (browser-only glue).
     'runtime/ThreadedEngine.js',
+    #Ecotope glue (spawn/age/free one-shots) — shared by the SceneAdapter and the editor's
+    #ThreadedEngine audition, so authored scatter sounds the same in both.
+    'runtime/EcotopeHost.js',
+    #Playlist glue (start/crossfade/prefetch tracks) — bound by BOTH the SceneAdapter and
+    #ThreadedEngine, for the same reason EcotopeHost is: the editor drives ThreadedEngine and
+    #never touches the adapter, so anything wired only adapter-side is inaudible while
+    #authoring and fine in the build. That split is expensive to debug; don't reintroduce it.
+    'runtime/PlaylistHost.js',
 ]
 
 #NOTE: the AudioWorkletProcessor (core/worklet/echo-processor.js) and the physics

@@ -69,8 +69,17 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     //Register manifest-provided ecotope pools + material/biome overrides.
     _applyManifest: function(m){
-      if(m.materialAbsorption){
-        for(var name in m.materialAbsorption) MED.registerMaterial(name, m.materialAbsorption[name]);
+      //materialAcoustics is the fuller per-material struct ({absorption, scattering,
+      //transmission}) a-faraway-land has been exporting all along; materialAbsorption is the
+      //absorption-only block older consumers read. Our own MATERIALS table already carries
+      //scattering and transmission, so prefer the richer one and fall back per name.
+      var rich = m.materialAcoustics || null;
+      if(m.materialAbsorption || rich){
+        var seen = {}, name;
+        if(rich) for(name in rich){ MED.registerMaterial(name, rich[name]); seen[name] = 1; }
+        if(m.materialAbsorption) for(name in m.materialAbsorption){
+          if(!seen[name]) MED.registerMaterial(name, m.materialAbsorption[name]);
+        }
       }
       this._biomeMap = m.biomeMap || RS.biomeFromMaterial && Echo.runtime.streaming.DEFAULT_BIOME_MAP;
       if(this.ecotope && Array.isArray(m.ecotope)){
@@ -79,7 +88,19 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       }
     },
 
-    //env at the listener: medium air + (if terrain exposes it) material absorption + biome.
+    //The world situation the GAME owns and echo cannot derive: what time it is, the weather,
+    //whether the player is underwater, wind speed. Conditions authored on emitters, ecotope
+    //pools and music playlists are all evaluated against this. Call it whenever the value
+    //changes (a day/night tick, a weather transition); until it is called, conditions on
+    //those categories stay permissive — see core/conditions' null-context note.
+    setContext: function(ctx){
+      this._ctx = this._ctx || {};
+      for(var k in ctx) if(ctx.hasOwnProperty(k)) this._ctx[k] = ctx[k];
+      return this._ctx;
+    },
+
+    //env at the listener: medium air + (if terrain exposes it) material absorption + biome,
+    //merged with whatever the host told us via setContext.
     _envProvider: function(listenerPos){
       var env = { air: MED.DEFAULTS, biome: this.data.defaultBiome || null };
       var api = this._terrainApi();
@@ -90,6 +111,11 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
           env.material = MED.blend(names, w);
           env.biome = RS.biomeFromMaterial(weights, this._biomeMap) || env.biome;
         }
+      }
+      //Host context merges LAST so an explicit setContext({biome:'cave'}) beats the biome
+      //inferred from the painted ground — the game knows things the splat can't express.
+      if(this._ctx) for(var k in this._ctx){
+        if(this._ctx.hasOwnProperty(k) && this._ctx[k] != null) env[k] = this._ctx[k];
       }
       return env;
     },

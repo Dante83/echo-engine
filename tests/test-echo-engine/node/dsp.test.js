@@ -260,4 +260,79 @@ test('integration: underwater preset shrinks the interaural level difference', a
   ok(ildWet < ildDry, 'underwater collapses spatialisation (smaller L/R gap)');
 });
 
+//--- release fades ----------------------------------------------------------
+//free() used to set gain.value = 0 on a running source, which is a step discontinuity —
+//i.e. an audible click on EVERY voice free: an emitter leaving stream radius, a stolen
+//voice, an ecotope one-shot ageing out, a bed crossing a region edge. The upcoming phases
+//multiply that churn, so the fade is a prerequisite, not a polish item.
+
+//Largest absolute sample-to-sample jump in a channel — a click is a big one.
+function maxStep(ch, from, to){
+  let m = 0;
+  for(let i = Math.max(1, from); i < to; i++){
+    const d = Math.abs(ch[i] - ch[i - 1]);
+    if(d > m) m = d;
+  }
+  return m;
+}
+
+test('release: a freed voice fades instead of stepping to zero', async () => {
+  const ctx = new OfflineAudioContext(2, SR, SR);
+  const engine = M.Engine.create(ctx, { reverb: { parametric: true }, releaseSec: 0.04 });
+  engine.spawn(0, sineBuffer(ctx, 440, 1.0), { loop: true });
+  engine.update(oneSourceParams({ gain: 1.0 }), 1);
+  engine.free(0);                       //schedules the ramp at ctx.currentTime (= 0)
+  const out = await ctx.startRendering();
+  const ch = out.getChannelData(0);
+
+  //Fade window is [0, 0.04 s]; by ~3 tau the source is stopped and silent.
+  const fadeEnd = Math.floor(0.04 * SR);
+  let tail = 0;
+  for(let i = fadeEnd + 64; i < ch.length; i++) tail += ch[i] * ch[i];
+  const tailRms = Math.sqrt(tail / Math.max(1, ch.length - fadeEnd - 64));
+  ok(tailRms < 1e-3, 'silent after the fade window (source actually stopped)');
+
+  //A 440 Hz sine at full scale steps by at most ~0.063 between samples at 44.1 kHz; a hard
+  //cut from a non-zero sample would step by up to 1.0. Allow generous headroom.
+  ok(maxStep(ch, 1, ch.length) < 0.2, 'no step discontinuity anywhere — the click is gone');
+});
+
+test('release: play() cancels a pending fade instead of fighting it', async () => {
+  //THE TRAP the fade introduces: a recycled voice still running its ramp-to-zero would drag
+  //the NEW source toward silence. play() must cancel and re-pin the gain.
+  const ctx = new OfflineAudioContext(2, SR, SR);
+  const engine = M.Engine.create(ctx, { reverb: { parametric: true }, releaseSec: 0.25 });
+  engine.spawn(0, sineBuffer(ctx, 440, 1.0), { loop: true });
+  engine.update(oneSourceParams({ gain: 1.0 }), 1);
+  engine.free(0);                       //long fade pending…
+  engine.spawn(0, sineBuffer(ctx, 440, 1.0), { loop: true }); //…immediately reused
+  engine.update(oneSourceParams({ gain: 1.0 }), 1);
+  const out = await ctx.startRendering();
+  ok(rmsTail(out.getChannelData(0)) > 1e-3,
+     'the reused voice is audible — the stale ramp did not drag it to zero');
+});
+
+//The pool's free-list has to actually work. free() used to leave `sourceId` set, so the
+//free-scan in allocate() ("skip anything with sourceId !== -1") marked every freed voice busy
+//forever: after the first free the pool never found a free voice again and fell through to
+//_steal() on every allocation. That still returns a voice, so nothing looks wrong — but
+//stealing UNBINDS whatever it takes, so spawning one source could silence another.
+test('pool: freed voices go back on the free list, so allocate never has to steal', async () => {
+  const ctx = new OfflineAudioContext(2, SR, SR);
+  const engine = M.Engine.create(ctx, { reverb: { parametric: true }, maxVoices: 4 });
+  const pool = engine.pool;
+
+  engine.spawn(0, sineBuffer(ctx, 440, 1.0), { loop: true });
+  eq(pool.activeCount(), 1, 'one voice bound');
+  engine.free(0);
+  eq(pool.activeCount(), 0, 'and released — activeCount reads the same field the scan does');
+
+  //Two live sources at once. If allocate() were stealing, the second would evict the first.
+  engine.spawn(1, sineBuffer(ctx, 440, 1.0), { loop: true });
+  engine.spawn(2, sineBuffer(ctx, 660, 1.0), { loop: true });
+  ok(pool.get(1) && pool.get(2), 'both live');
+  ok(pool.get(1) !== pool.get(2), 'on different voices');
+  eq(pool.activeCount(), 2, 'and the pool agrees');
+});
+
 done();

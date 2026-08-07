@@ -18,6 +18,9 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     opts = opts || {};
     this.ctx = ctx;
     this.capacity = opts.capacity || 24;
+    //Fade applied when a voice is handed back (see SourceVoice.release). 0 restores the
+    //old instant-cut behaviour.
+    this.releaseSec = opts.releaseSec == null ? 0.04 : opts.releaseSec;
     this.voices = [];
     this.byId = Object.create(null); //sourceId → voice
     this._seq = 0;                   //monotonic allocation stamp for tie-breaking
@@ -33,23 +36,36 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   VoicePool.prototype.allocate = function(sourceId){
     if(this.byId[sourceId]) return this.byId[sourceId]; //already live → reuse
 
-    var free = null;
+    //Two passes over the free voices: prefer one whose release fade has finished, so a
+    //still-audible tail isn't cut short by being recycled. Only if every free voice is
+    //mid-fade do we take one anyway (play() cancels its ramp — see SourceVoice.play).
+    var free = null, fading = null, now = this.ctx.currentTime;
     for(var i = 0; i < this.voices.length; i++){
-      if(!this.voices[i].active && this.voices[i].sourceId === -1){ free = this.voices[i]; break; }
+      var c = this.voices[i];
+      if(c.active || c.sourceId !== -1) continue;
+      if(c._releaseUntil <= now){ free = c; break; }
+      if(!fading) fading = c;
     }
-    var v = free || this._steal();
+    var v = free || fading || this._steal();
     if(!v) return null;
 
     if(v.sourceId !== -1) delete this.byId[v.sourceId]; //unbind a stolen voice
-    v.release();
+    //Only fade what is actually sounding: a voice we stole mid-note earns the ramp, an
+    //already-finished one just gets reset (and play() re-pins its gain either way).
+    v.release(v.active ? this.releaseSec : 0);
     v.sourceId = sourceId;
     v._allocStamp = ++this._seq;
     this.byId[sourceId] = v;
     return v;
   };
 
-  //Finished (inactive) voices first — evicting one is free; then lowest _lastGain
-  //(the least audible casualty); ties → oldest allocation.
+  //Finished (inactive) voices first — evicting one is free; then non-dry before dry; then
+  //lowest _lastGain (the least audible casualty); ties → oldest allocation.
+  //
+  //The dry tier matters: beds and music are deliberately quiet and continuous, so pure
+  //"steal the quietest" would evict the ambient bed to make room for the tenth bird — the
+  //mix floor is exactly what you must not drop. Dry voices are still stealable when every
+  //voice is dry, so the pool can never deadlock.
   VoicePool.prototype._steal = function(){
     var victim = null;
     for(var i = 0; i < this.voices.length; i++){
@@ -57,6 +73,10 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       if(!victim) { victim = v; continue; }
       if(!v.active !== !victim.active){
         if(!v.active) victim = v;      //an ended one-shot beats anything still sounding
+        continue;
+      }
+      if(!v._dry !== !victim._dry){
+        if(!v._dry) victim = v;        //prefer sacrificing a world source over the bed
         continue;
       }
       if(v._lastGain < victim._lastGain ||
@@ -69,11 +89,22 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
   VoicePool.prototype.get = function(sourceId){ return this.byId[sourceId] || null; };
 
-  VoicePool.prototype.free = function(sourceId){
+  //`fadeSec` overrides the pool's default release for this one voice. A music crossfade needs
+  //seconds, not the 40 ms click-guard every other free wants, and without the override a
+  //sequenced track would cut off instead of fading under the next one.
+  VoicePool.prototype.free = function(sourceId, fadeSec){
     var v = this.byId[sourceId];
     if(!v) return;
-    v.release();
+    v.release(fadeSec != null ? fadeSec : this.releaseSec);
     v._allocStamp = -1;
+    //⚠ sourceId MUST go back to -1. allocate()'s free-scan skips anything with
+    //`sourceId !== -1`, so leaving it set marked a freed voice busy forever: after the first
+    //free the pool never found a free voice again and every subsequent allocate fell through
+    //to _steal(). That still returns a voice, so it looks fine — but stealing unbinds
+    //whatever it takes, so spawning one source could silently silence another, and the
+    //two-pass "prefer a voice whose release fade has finished" logic above never ran at all.
+    //activeCount() counts on the same field and drifted up to capacity for the same reason.
+    v.sourceId = -1;
     delete this.byId[sourceId];
   };
 

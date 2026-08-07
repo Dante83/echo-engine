@@ -124,6 +124,34 @@ test('adapter: defers spawn until the asset buffer is cached', () => {
   ok(ad.freeIds.indexOf(0) >= 0, 'reserved id was returned to the pool');
 });
 
+//A voice can be reclaimed while its entry stays in the active set — an AreaEmitter whose
+//coverage falls to zero marks its slot inactive, and Engine.update frees any voice whose slot
+//is inactive. Both halves are correct; what was missing was giving the voice BACK. Walking out
+//of a painted bed and back in left it silent for the rest of the session, because sync() only
+//ever asked whether the ENTRY was live, never whether it still had a voice.
+test('adapter: re-spawns a live entry whose voice the engine reclaimed', () => {
+  const eng = new FakeEngine(8);
+  const bound = Object.create(null);                    //sourceId → voice, like VoicePool.byId
+  eng.pool.get = (id) => bound[id] || null;
+  eng.spawn = function(id){ this.spawned.push(id); bound[id] = { active: true }; };
+
+  const st = streamerWith([{ id: 'A', kind: 'point', assetId: 'a', position: [5, 0, 0] }]);
+  const ad = new RA.SceneAdapter({ engine: eng, streamer: st, maxSources: 8 });
+
+  ad.update(0.016, { position: { x: 0, y: 0, z: 0 } });
+  eq(eng.spawned.length, 1, 'spawned once');
+  const id = ad_idOf(ad, 'A');
+
+  ad.update(0.016, { position: { x: 0, y: 0, z: 0 } });
+  eq(eng.spawned.length, 1, 'a healthy voice is left alone — no re-spawn churn');
+
+  delete bound[id];                                     //Engine.update reclaimed it
+  ad.update(0.016, { position: { x: 0, y: 0, z: 0 } });
+  eq(eng.spawned.length, 2, 'the reclaimed voice is given back');
+  eq(eng.spawned[1], id, 'and on the SAME slot, so the resolver keeps driving it');
+  ok(ad.live['A'] && ad_idOf(ad, 'A') === id, 'the entry stays live throughout');
+});
+
 test('adapter: extra (hand-placed) emitters resolve and track live position', () => {
   const eng = new FakeEngine(8);
   const st = streamerWith([]);

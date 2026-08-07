@@ -25,6 +25,16 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     this.streamer = opts.streamer || null;
     this.ecotope = opts.ecotope || null;
     this.envProvider = opts.envProvider || null; //(listenerPos) → {air, material, biome}
+    //Pairwise line-of-sight (core/los). The baked field only knows per-probe ENCLOSURE, so a
+    //hill or a lone wall between listener and source registers as nothing; these give the
+    //"what's between us" answer the bake structurally cannot. Both optional — absent, the
+    //behaviour is exactly the pre-LoS behaviour.
+    this.heightAt = opts.heightAt || null;       //(x,z) → y terrain sampler
+    this.losBoxes = opts.losBoxes || null;       //[{x,y,z,sx,sy,sz,yaw}] acoustic boxes
+    this.losSamples = opts.losSamples || 24;
+    //Painted soundscape masks (core/masks). AreaEmitter carries only a maskId; the HOST owns
+    //the mask set and injects the sampler, because functions can't cross a thread boundary.
+    this.maskSet = opts.maskSet || null;
     var T = Echo.core.thread;
     this.maxSources = opts.maxSources || (this.engine && this.engine.pool ? this.engine.pool.capacity : 24);
     this.floats = new Float32Array(this.maxSources * T.FIELDS_PER_SOURCE);
@@ -33,6 +43,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     this.live = Object.create(null);  //manifestId → { id (slot), emitter, entry }
     this.extraEmitters = [];          //hand-placed (echo-emitter) entries, positions live
     this.oneShots = [];               //ecotope transients: { id, emitter, age, ttl }
+    this.playlistVoices = [];         //sequenced-bed voices: { id, assetId, emitter }
     this.freeIds = [];
     for(var i = this.maxSources - 1; i >= 0; i--) this.freeIds.push(i);
 
@@ -44,6 +55,13 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     this._roomT = 1e9;
   }
 
+  //Is pairwise line-of-sight available? It needs NO BAKE — that is the whole point, since a
+  //hill occludes whether or not anyone has pressed Bake — so it gates the per-source fold
+  //independently of the probe field.
+  SceneAdapter.prototype._losActive = function(){
+    return !!(Echo.core.los && (this.heightAt || (this.losBoxes && this.losBoxes.length)));
+  };
+
   //--- emitter factory from a manifest entry ---------------------------------
   SceneAdapter.prototype.buildEmitter = function(entry){
     //Delegates to the shared emitter factory so the adapter, the physics Worker, and
@@ -51,6 +69,26 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     //caller after build (sync() sets it from the slot), so force -1 here.
     var em = Echo.core.emitters.fromEntry(entry);
     em.id = -1;
+    //Fold the clip's authored loudness (assets[].gain) into the emitter volume. Done here
+    //rather than in sync() so it survives every later re-resolve, and via the shared helper
+    //so the editor's audition folds it identically.
+    var R = Echo.runtime && Echo.runtime.streaming;
+    if(R && R.assetVolume && this.streamer && this.streamer.assetIndex){
+      em.volume = R.assetVolume(entry, this.streamer.assetIndex());
+    }
+    //Bind the mask sampler onto area emitters — without it AreaEmitter.toSlot marks the slot
+    //inactive and the bed is silent (which is what every area emitter did before this).
+    this._bindMask(em);
+    return em;
+  };
+
+  //Mask set for painted regions; picked up from the streamer once its manifest names one.
+  SceneAdapter.prototype.setMasks = function(set){ this.maskSet = set || null; return this; };
+  SceneAdapter.prototype._bindMask = function(em){
+    if(!em || em.kind !== 'area') return em;
+    var MK = Echo.core.masks;
+    var set = this.maskSet || (this.streamer && this.streamer.masks) || null;
+    if(MK && set) em.sampler = MK.makeSampler(set);
     return em;
   };
 
@@ -65,19 +103,50 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z });
   };
 
+  //Start (or restart) the audio for one entry on slot `id`. Returns false only when the clip
+  //has not finished loading, which is the caller's signal to hand the slot back and try again
+  //on a later sync. Factored out because it is needed in TWO places now — a first spawn and a
+  //re-spawn after the engine reclaimed the voice — and those must not drift apart.
+  SceneAdapter.prototype._startVoice = function(id, entry){
+    var buf = (entry.assetId != null && this.streamer) ? this.streamer.cache.get(entry.assetId) : null;
+    if(entry.assetId != null && !buf) return false;
+    //Endless audio: `synth` asks for the clip to be re-synthesised rather than looped. The
+    //descriptor is fetched lazily, so the first pass through here usually has none — the
+    //bed loops until it lands, and the next sync() that re-spawns it picks up the texture.
+    //Looping meanwhile is the right failure; silence would not be.
+    var tex = (entry.synth && this.streamer && this.streamer.texture)
+      ? this.streamer.texture(entry.assetId, entry.synth) : null;
+    if(tex && this.engine.spawnTexture){
+      this.engine.spawnTexture(id, tex, { buffer: buf, playbackRate: entry.playbackRate || 1 });
+    }
+    else if(buf) this.engine.spawn(id, buf, { loop: !!entry.loop, playbackRate: entry.playbackRate || 1 });
+    return true;
+  };
+
   //--- spawn/free diff against the active set --------------------------------
   SceneAdapter.prototype.sync = function(activeEntries){
     var nowSet = Object.create(null), i;
     for(i = 0; i < activeEntries.length; i++){
       var entry = activeEntries[i], key = entry.id;
       nowSet[key] = true;
-      if(this.live[key]) continue;             //already live
+      var L = this.live[key];
+      if(L){
+        //Already live — but the ENGINE may have taken its voice away underneath us. An
+        //AreaEmitter whose coverage falls to zero marks its slot INACTIVE, and Engine.update
+        //frees any voice whose slot is inactive. Both halves are right on their own (a bed
+        //you are not standing in must not hold one of 24 voices), but nothing gave the voice
+        //back: walking out of a painted region and back in left it silent for the rest of the
+        //session, because this branch only ever asked whether the ENTRY was live, never
+        //whether it still had a voice. Same for a source that simply ended, or was stolen.
+        if(this.engine.pool && this.engine.pool.get && !this.engine.pool.get(L.id)){
+          this._startVoice(L.id, L.entry || entry);
+        }
+        continue;
+      }
       var id = this.freeIds.pop();
       if(id == null) continue;                 //voice budget exhausted
       var em = this.buildEmitter(entry); em.id = id;
-      var buf = entry.assetId != null && this.streamer ? this.streamer.cache.get(entry.assetId) : null;
-      if(entry.assetId != null && !buf){ this.freeIds.push(id); continue; } //asset still loading
-      if(buf) this.engine.spawn(id, buf, { loop: !!entry.loop, playbackRate: entry.playbackRate || 1 });
+      if(!this._startVoice(id, entry)){ this.freeIds.push(id); continue; } //asset still loading
       this.live[key] = { id: id, emitter: em, entry: entry };
     }
     //Free emitters that left the active set.
@@ -90,20 +159,103 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   };
 
   //--- ecotope transients (optional) -----------------------------------------
-  SceneAdapter.prototype.tickEcotope = function(dt, biome, assetResolver){
+  //`env` is the frame's environment/condition context. It used to be just the biome string,
+  //which is why pools tagged timeOfDay/weather fired unconditionally — nothing ever supplied
+  //those values. A bare string is still accepted so existing callers keep working.
+  //DELEGATES to runtime/EcotopeHost — the same glue the editor's audition runs, so scatter
+  //behaves identically whether you're authoring it or shipping it. This used to be a second,
+  //adapter-only implementation, which is why interval/jitter settings were inaudible in the
+  //editor (it drives ThreadedEngine, never this adapter).
+  SceneAdapter.prototype.tickEcotope = function(dt, env, assetResolver){
     if(!this.ecotope) return;
-    this.ecotope.setLiveCount(this.oneShots.length);
-    var spawns = this.ecotope.tick(dt, { biome: biome, listener: { position: this.listenerPos } });
-    for(var s = 0; s < spawns.length; s++){
-      var id = this.freeIds.pop(); if(id == null) break;
-      var sp = spawns[s];
-      var buf = assetResolver ? assetResolver(sp.assetId) : null;
-      if(!buf){ this.freeIds.push(id); continue; }
-      var EM = Echo.core.emitters;
-      var em = new EM.PointEmitter({ id: id, position: sp.position, volume: sp.volume, playbackRate: sp.playbackRate, refDistance: 1 });
-      this.engine.spawn(id, buf, { playbackRate: sp.playbackRate });
-      this.oneShots.push({ id: id, emitter: em, age: 0, ttl: (buf.duration || 0.6) + 0.05 });
+    var self = this, EM = Echo.core.emitters;
+    if(!this._ecoHost){
+      this._ecoHost = new Echo.runtime.EcotopeHost({
+        engine: this.ecotope,
+        ports: {
+          allocId:   function(){ var id = self.freeIds.pop(); return id == null ? null : id; },
+          releaseId: function(id){ self.freeIds.push(id); },
+          spawn:     function(id, buf, o){ self.engine.spawn(id, buf, { playbackRate: o.playbackRate }); },
+          free:      function(id){ self.engine.free(id); },
+          resolve:   function(assetId){ return self._ecoResolve ? self._ecoResolve(assetId) : null; },
+          //oneShots stays the adapter's own list (update() resolves each into a slot), so
+          //the emitter objects are rebuilt here from the host's live records.
+          publish:   function(liveList){
+            var out = [];
+            for(var i = 0; i < liveList.length; i++){
+              var o = liveList[i];
+              if(!o.emitter){
+                o.emitter = new EM.PointEmitter({ id: o.id, position: o.position,
+                  volume: o.volume, playbackRate: o.playbackRate, refDistance: 1 });
+              }
+              out.push(o);
+            }
+            self.oneShots = out;
+          }
+        }
+      });
     }
+    this._ecoResolve = assetResolver;
+    var ctx = (typeof env === 'string' || env == null) ? { biome: env || null } : env;
+    this._ecoHost.tick(dt, ctx, this.listenerPos);
+  };
+
+  //Sequenced beds (music / radio). Lazily built from the streamer's manifest, and DELEGATES
+  //to runtime/PlaylistHost — the same glue ThreadedEngine runs, so a playlist behaves
+  //identically whether you are authoring it or shipping it. Writing this glue adapter-side
+  //only is exactly how ecotope scatter ended up inaudible in the editor.
+  SceneAdapter.prototype.tickPlaylists = function(dt, env){
+    var self = this, MK = Echo.core.masks, EM = Echo.core.emitters;
+    if(!this._playlistHost){
+      var entries = this.streamer ? this.streamer.playlists() : [];
+      if(!entries.length) return;
+      this._playlistHost = new Echo.runtime.PlaylistHost({
+        ports: {
+          allocId:   function(){ var id = self.freeIds.pop(); return id == null ? null : id; },
+          releaseId: function(id){ self.freeIds.push(id); },
+          play:      function(id, buf, o){ self.engine.spawn(id, buf, { playbackRate: o.playbackRate, fadeInSec: o.fadeInSec, loop: false }); },
+          release:   function(id, fade){ self.engine.free(id, fade); },
+          //playlistVoices is the adapter's own list, resolved into slots by update() —
+          //the same shape oneShots takes for ecotope. WITHOUT THIS the voices have no
+          //parameter slot, Engine.update frees them after the 0.25 s spawn grace, and the
+          //music plays for an instant and stops. See PlaylistHost's header.
+          publish: function(liveList){
+            var out = [];
+            for(var i = 0; i < liveList.length; i++){
+              var v = liveList[i];
+              var rec = self._plRecs && self._plRecs[v.id];
+              //Rebuild only when the voice is new or now playing a different track — an
+              //AreaEmitter holds the mask sampler binding, and rebuilding one per frame
+              //would rebind it 60 times a second for nothing.
+              if(!rec || rec.assetId !== v.assetId){
+                var em = new EM.AreaEmitter({ id: v.id, maskId: v.maskId, bedRadius: v.bedRadius,
+                                              dry: v.dry, volume: v.volume });
+                self._bindMask(em);
+                rec = { id: v.id, assetId: v.assetId, emitter: em };
+              }
+              rec.emitter.id = v.id;
+              out.push(rec);
+            }
+            var byId = Object.create(null);
+            for(var j = 0; j < out.length; j++) byId[out[j].id] = out[j];
+            self._plRecs = byId;
+            self.playlistVoices = out;
+          },
+          resolve:   function(assetId){ return self.streamer ? self.streamer.cache.get(assetId) : null; },
+          prefetch:  function(assetId){ if(self.streamer) self.streamer.ensureAsset(assetId); },
+          coverageAt: function(maskId){
+            var set = self.maskSet || (self.streamer && self.streamer.masks);
+            return (set && MK) ? MK.sampleAt(set, maskId, self.listenerPos.x, self.listenerPos.z) : 0;
+          },
+          durationOf: function(assetId){
+            var b = self.streamer ? self.streamer.cache.get(assetId) : null;
+            return b && b.duration ? b.duration : 0;
+          }
+        }
+      });
+      this._playlistHost.setPlaylists(entries);
+    }
+    this._playlistHost.tick(dt, env);
   };
 
   //--- the frame -------------------------------------------------------------
@@ -112,12 +264,15 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     if(listenerObj) this.setListenerFromObject(listenerObj);
     var env = this.envProvider ? this.envProvider(this.listenerPos) : { air: Echo.core.medium.DEFAULTS };
 
-    var active = this.streamer ? this.streamer.update(this.listenerPos) : [];
+    //env doubles as the condition context: emitters whose authored condition doesn't match
+    //the current time/weather/biome never enter the active set (and so fade out, not click).
+    var active = this.streamer ? this.streamer.update(this.listenerPos, env) : [];
     if(opts.emitters) active = active.concat(opts.emitters);
     if(this.extraEmitters.length) active = active.concat(this.extraEmitters);
     this.sync(active);
 
-    if(this.ecotope) this.tickEcotope(dt, env.biome, opts.ecotopeAsset);
+    if(this.ecotope) this.tickEcotope(dt, env, opts.ecotopeAsset);
+    this.tickPlaylists(dt, env);
 
     //Baked acoustics: adopt the streamer's probe field when it lands, then sample the
     //listener's acoustic fingerprint once per frame. The reverb bus retunes at ~4 Hz
@@ -127,6 +282,11 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     var probe = null;
     if(PF && this.probeField){
       probe = PF.sampleAt(this.probeField, this.listenerPos, this._probeSample);
+      //Hand the room's dominant open direction to the emitters — AreaEmitter aims its bed
+      //along it so a forest heard from a cave comes from the cave mouth.
+      var av = this._arrival || (this._arrival = { x: 0, y: 0, z: 0 });
+      av.x = probe.arrivalX; av.y = probe.arrivalY; av.z = probe.arrivalZ;
+      env.arrival = av;
       this._roomT += dt;
       if(this.engine.setRoom && this._roomT > 0.25){
         this._roomT = 0;
@@ -148,19 +308,28 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         L.emitter.position.z = L.entry.position[2];
       }
       L.emitter.toSlot(this.floats, L.id * fps, listener, env);
-      if(probe) this._applyProbe(L.id * fps, probe);
+      if(probe || this._losActive()) this._applyProbe(L.id * fps, probe);
       if(L.id + 1 > num) num = L.id + 1;
     }
-    var kept = [];
+    //Ageing/freeing belongs to EcotopeHost (tickEcotope above already ran it this frame);
+    //here we only resolve whatever is still live into its slot.
     for(var i = 0; i < this.oneShots.length; i++){
-      var o = this.oneShots[i]; o.age += dt;
-      if(o.age >= o.ttl){ this.engine.free(o.id); this.freeIds.push(o.id); continue; }
+      var o = this.oneShots[i];
+      if(!o.emitter) continue;
       o.emitter.toSlot(this.floats, o.id * fps, listener, env);
-      if(probe) this._applyProbe(o.id * fps, probe);
+      if(probe || this._losActive()) this._applyProbe(o.id * fps, probe);
       if(o.id + 1 > num) num = o.id + 1;
-      kept.push(o);
     }
-    this.oneShots = kept;
+    //Sequenced beds. Same treatment: PlaylistHost owns starting and releasing them, this
+    //only states each frame that the voice is still there and where in the world it sits —
+    //which for an area bed means "scaled by the painted coverage under the listener".
+    for(var pi = 0; pi < this.playlistVoices.length; pi++){
+      var pv = this.playlistVoices[pi];
+      if(!pv.emitter) continue;
+      pv.emitter.toSlot(this.floats, pv.id * fps, listener, env);
+      if(probe || this._losActive()) this._applyProbe(pv.id * fps, probe);
+      if(pv.id + 1 > num) num = pv.id + 1;
+    }
 
     this.engine.update(this.floats, num);
     return num;
@@ -171,14 +340,21 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   //a line emitter's closest point comes out right, and a head-locked (listener-attached)
   //source sits AT the listener, so its Δ-occlusion is naturally 0 (no self-muffling).
   SceneAdapter.prototype._applyProbe = function(base, probe){
-    var T = Echo.core.thread, F = T.FIELD, PF = Echo.core.bake.probeField;
+    var T = Echo.core.thread, F = T.FIELD, PF = Echo.core.bake.probeField, LOS = Echo.core.los;
     if(!this.floats[base + F.flags]) return;   //slot inactive (e.g. pointless line skeleton)
+    if(this.floats[base + F.flags] & T.FLAG_DRY) return; //dry: no room, no occlusion (cheap out)
     var s = this._srcScratch || (this._srcScratch = { x: 0, y: 0, z: 0 });
     s.x = this.floats[base + F.posX] + this.listenerPos.x;
     s.y = this.floats[base + F.posY] + this.listenerPos.y;
     s.z = this.floats[base + F.posZ] + this.listenerPos.z;
-    PF.applySlot(this.floats, base,
-      PF.occlusionDelta(this.probeField, probe, s, this._occScratch || (this._occScratch = {})), probe);
+    var occ = PF.occlusionDelta(this.probeField, probe, s, this._occScratch || (this._occScratch = {}));
+    //Terrain/object line of sight, folded per band on top of the Δ-enclosure answer.
+    if(LOS && (this.heightAt || this.losBoxes)){
+      LOS.applyBands(occ, LOS.bandsFor(this.listenerPos, s,
+        { heightAt: this.heightAt, boxes: this.losBoxes, samples: this.losSamples },
+        this._losScratch || (this._losScratch = {})));
+    }
+    PF.applySlot(this.floats, base, occ, probe);
   };
 
   //--- duck-typed pose readers ----------------------------------------------

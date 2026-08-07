@@ -28,6 +28,9 @@ Echo.core.emitters = Echo.core.emitters || {};
     this.volume = opts.volume == null ? 1 : opts.volume;   //author linear gain
     this.loop = !!opts.loop;
     this.muted = !!opts.muted;
+    //Opt out of baked room acoustics (see thread/schema FLAG_DRY). Placed sources are wet
+    //by default; the head-locked/near-field kinds flip this default in their constructors.
+    this.dry = !!opts.dry;
 
     this.distanceModel = opts.distanceModel || 'inverse';
     this.refDistance = opts.refDistance == null ? 1 : opts.refDistance;
@@ -41,6 +44,7 @@ Echo.core.emitters = Echo.core.emitters || {};
     var f = T.FLAG_ACTIVE;
     if(this.loop) f |= T.FLAG_LOOPING;
     if(this.muted) f |= T.FLAG_MUTED;
+    if(this.dry) f |= T.FLAG_DRY;
     return f;
   };
 
@@ -98,6 +102,7 @@ Echo.core.emitters = Echo.core.emitters || {};
     var common = {
       id: entry.id == null ? -1 : entry.id,
       assetId: entry.assetId, volume: entry.volume, loop: entry.loop, muted: entry.muted,
+      dry: entry.dry,
       refDistance: entry.refDistance, maxDistance: entry.maxDistance,
       rolloff: entry.rolloff, distanceModel: entry.distanceModel, playbackRate: entry.playbackRate,
       position: entry.position ? vec(entry.position) : undefined

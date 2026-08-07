@@ -49,6 +49,12 @@ Echo.core.thread = Echo.core.thread || {};
   T.FLAG_ACTIVE   = 1 << 0;  //slot holds a live source
   T.FLAG_LOOPING  = 1 << 1;  //source loops (vs. one-shot)
   T.FLAG_MUTED    = 1 << 2;  //temporarily silenced (still allocated)
+  //Bypasses BAKED ROOM ACOUSTICS: probe-field.applySlot leaves a dry slot alone, so it
+  //gets no Δ-occlusion duck and no room wetness. Set by sources with no meaningful world
+  //position (head-locked ambience, near-field beds) and by sources the author wants
+  //deliberately outside the environment (music). NOT the same as FLAG_MUTED — a dry
+  //source is at full level, it just doesn't live in the room.
+  T.FLAG_DRY      = 1 << 3;
 
   //--- seqlock control header (Int32, lives in its own aligned region) --------
   //SEQ: even ⇒ stable, odd ⇒ write in progress (seqlock). NUM_SOURCES: slots the

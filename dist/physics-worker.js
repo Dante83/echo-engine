@@ -79,6 +79,19 @@
           resolver.setMedium(preset, msg.amount);
         }
         break;
+      //Baked acoustics. ThreadedEngine has always POSTED this and the worker never listened,
+      //so the whole worker path silently ran without baked reverb/occlusion while the
+      //main-thread fallback had it. The packed field is plain data (Float32Array + POJOs), so
+      //it structured-clones intact and needs no rebuild.
+      case 'probeField': if(resolver) resolver.setProbeField(msg.field || null); break;
+      //Pairwise line-of-sight. Only the BOXES cross the boundary — `heightAt` is a function,
+      //so terrain LoS stays a main-thread concern (see PhysicsResolver.setLineOfSight).
+      case 'masks':      if(resolver) resolver.setMasks(msg.masks || null); break;
+      //Tiles stream in over time; without this the worker's set stays a bare header.
+      case 'maskTile':   if(resolver) resolver.putMaskTile(msg.maskId, msg.tileIdx, msg.pixels); break;
+      case 'lineOfSight':
+        if(resolver) resolver.setLineOfSight({ boxes: msg.boxes || null, samples: msg.samples });
+        break;
       case 'stop':     clearInterval(timer); timer = null; break;
     }
   };

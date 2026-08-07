@@ -57,21 +57,68 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
     if(!m.version) return { ok: false, error: 'missing version' };
     if(!Array.isArray(m.assets)) return { ok: false, error: 'assets must be an array' };
     if(!Array.isArray(m.emitters)) return { ok: false, error: 'emitters must be an array' };
+    //Major-version drift is WARNED, never failed. The format is additive by policy, so an
+    //older manifest is always readable and a newer one degrades to the keys we know — a
+    //hard failure would be wrong. But silent drift is how the whole assets[].gain class of
+    //bug survived, so it gets said out loud. (Also the only call site of core/version's
+    //parse/compare, which existed unused until now.)
+    var V = Echo.core;
+    if(V && V.parseVersion){
+      try {
+        if(V.parseVersion(m.version).major !== V.parseVersion(Echo.VERSION).major){
+          if(typeof console !== 'undefined' && console.warn){
+            console.warn('[echo] soundscape manifest v' + m.version + ' vs runtime v' +
+                         Echo.VERSION + ' — major mismatch; unknown keys are ignored.');
+          }
+        }
+      } catch(e){ /* unparseable version: presence was the contract, keep loading */ }
+    }
     return { ok: true };
   };
 
   //Which emitters are within `radius` of the listener (the stream-by-distance policy).
   //Line emitters (no single position) are always considered in-range — their voice slides
   //to the closest point at runtime. Returns the in-range emitter manifest entries.
-  R.selectActive = function(emitters, listenerPos, radius){
-    var r2 = radius * radius, out = [];
+  //
+  //`ctx` (optional) is the current world situation — { timeOfDay, weather, waterZone, biome,
+  //wind }. Emitters carrying a `condition` block that doesn't match are dropped from the
+  //active set, i.e. gating happens at ACTIVATION, not per-frame on the gain: it costs
+  //nothing per frame, and the voice release fade turns "deactivated" into a fade-out rather
+  //than a click. Omit ctx (or pass null) and conditions are ignored entirely.
+  R.selectActive = function(emitters, listenerPos, radius, ctx){
+    var r2 = radius * radius, out = [], C = Echo.core && Echo.core.conditions;
     for(var i = 0; i < emitters.length; i++){
       var e = emitters[i];
+      if(ctx && e.condition && C && !C.matches(e.condition, ctx)) continue;
       if(!e.position){ out.push(e); continue; } //line/area: always candidate
       var dx = e.position[0] - listenerPos.x, dy = e.position[1] - listenerPos.y, dz = e.position[2] - listenerPos.z;
       if(dx * dx + dy * dy + dz * dz <= r2) out.push(e);
     }
     return out;
+  };
+
+  //Index a manifest's assets by id — the lookup assetVolume needs, hoisted so callers
+  //build it once per manifest rather than per emitter per frame.
+  R.indexAssets = function(manifest){
+    var out = {}, list = (manifest && manifest.assets) || [];
+    for(var i = 0; i < list.length; i++) if(list[i] && list[i].id != null) out[list[i].id] = list[i];
+    return out;
+  };
+
+  //The author's effective linear gain for one emitter entry: the per-emitter trim TIMES the
+  //clip's own loudness. Both are linear, both default to 1.
+  //
+  //assets[].gain was in the manifest contract from the start and was silently dropped by
+  //every consumer — a clip normalised to -12 dB in the editor played back at full level in
+  //the game, and a-land's audition compensated locally, so the editor and the shipped build
+  //disagreed. Folded HERE, in one place both the SceneAdapter and a-land's audition call,
+  //rather than pre-multiplied at export (which would make the manifest lie about the
+  //author's numbers and double-apply for anyone who read it correctly later).
+  R.assetVolume = function(entry, assetIndex){
+    var v = (entry && entry.volume != null) ? entry.volume : 1;
+    var a = assetIndex && entry ? assetIndex[entry.assetId] : null;
+    var g = (a && a.gain != null) ? a.gain : 1;
+    return v * g;
   };
 
   //Dominant splat material → biome name (the ecotope's biome input). `weights` is a map
@@ -117,11 +164,12 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
       if(!v.ok) throw new Error('bad manifest: ' + v.error);
       if(m.baseUrl) self.baseUrl = m.baseUrl;
       self.manifest = m;
-      self._assetById = {};
-      m.assets.forEach(function(a){ self._assetById[a.id] = a; });
+      self._assetById = R.indexAssets(m);
       //Baked acoustics ride along when the manifest names a probe field; a missing or
       //corrupt .bin degrades silently to "no baked acoustics" — never a load failure.
-      return self.loadProbeField().then(function(){ return m; }, function(){ return m; });
+      return self.loadProbeField()
+        .then(function(){ return self.loadMasks(); }, function(){ return self.loadMasks(); })
+        .then(function(){ return m; }, function(){ return m; });
     });
   };
 
@@ -143,6 +191,71 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
       return field;
     })['catch'](function(){ self.probeField = null; return null; });
   };
+
+  //Painted ambient-bed regions (manifest `masks`). Unlike the probe field this loads NO bytes
+  //up front: the header carries the per-region three-state tile index, and the tiles
+  //themselves stream in around the listener via updateMasks. Degradation is the same — a
+  //missing or self-inconsistent header leaves this.masks null, no sampler gets bound, and
+  //beds are simply absent. Never a load failure.
+  SoundscapeStreamer.prototype.loadMasks = function(){
+    var header = this.manifest && this.manifest.masks;
+    var MK = Echo.core.masks;
+    this.masks = (header && MK) ? MK.fromHeader(header) : null;
+    return Promise.resolve(this.masks);
+  };
+
+  //Stream the mask tiles the listener is near. Called from update(), so it tracks movement
+  //without the host having to remember a second call.
+  //
+  //TWO DELIBERATE BRAKES, because terrain and textures must win the network:
+  //  · `priority:'low'` on the request, so the browser schedules these behind higher-priority
+  //    fetches rather than round-robin with them.
+  //  · MASK_CONCURRENCY in flight at once. echo pulls client-side and cannot see a-land's
+  //    TileStreamer queue, so we cap our own socket usage instead of trying to coordinate a
+  //    priority across two repos that never share a process.
+  //A 3×3 ring at 256 m tiles resolves long before a walking listener arrives, so being slow
+  //here costs nothing audible.
+  var MASK_CONCURRENCY = 2;
+
+  SoundscapeStreamer.prototype.updateMasks = function(listenerPos){
+    var set = this.masks, MK = Echo.core.masks;
+    if(!set || !MK || !this.fetcher || !listenerPos) return;
+    if(this._maskInFlight == null){ this._maskInFlight = 0; this._maskFailed = {}; }
+    for(var maskId in set.index){
+      if(!set.index.hasOwnProperty(maskId)) continue;
+      var need = MK.tilesNeeded(set, maskId, listenerPos.x, listenerPos.z, this.maskRing || 1);
+      for(var i = 0; i < need.length; i++){
+        if(this._maskInFlight >= MASK_CONCURRENCY) return;
+        var key = maskId + ':' + need[i];
+        if(this._maskFailed[key]) continue;                  //negative cache: no re-hammering
+        this._fetchMaskTile(set, maskId, need[i], key);
+      }
+    }
+  };
+
+  SoundscapeStreamer.prototype._fetchMaskTile = function(set, maskId, tileIdx, key){
+    var MK = Echo.core.masks, self = this;
+    var rel = MK.tileUrl(set, maskId, tileIdx);
+    var url = /^https?:|^\//.test(rel) ? rel : this.baseUrl + rel;
+    this._maskInFlight++;
+    //`priority` is a hint modern browsers honour and older ones ignore — harmless either way.
+    this.fetcher(url, { priority: 'low' })
+      .then(function(r){ if(!r.ok) throw new Error('mask tile HTTP ' + r.status); return r.blob(); })
+      .then(function(blob){ return MK.decodePNG(blob, set.n); })
+      .then(function(px){
+        self._maskInFlight--;
+        if(!px){ self._maskFailed[key] = 1; return; }
+        MK.putTile(set, maskId, tileIdx, px);
+        //The threaded path holds its OWN copy of the set behind a postMessage, so a tile that
+        //only lands here would leave the worker sampling an empty region forever. Hosts wire
+        //this to ThreadedEngine.setMaskTile.
+        if(self.onMaskTile) self.onMaskTile(+maskId, tileIdx, px);
+      })['catch'](function(){ self._maskInFlight--; self._maskFailed[key] = 1; });
+  };
+
+  //The loaded manifest's assets keyed by id (built once at load). Consumers fold per-clip
+  //loudness through R.assetVolume with this.
+  SoundscapeStreamer.prototype.assetIndex = function(){ return this._assetById || null; };
 
   SoundscapeStreamer.prototype.assetUrl = function(assetId){
     var a = this._assetById && this._assetById[assetId];
@@ -170,14 +283,79 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
 
   //Per-frame: compute the in-range emitter set and kick off any missing asset loads.
   //Returns the active emitter manifest entries (the adapter spawns/frees against this).
-  SoundscapeStreamer.prototype.update = function(listenerPos){
+  //`ctx` (optional) is the world situation authored conditions are tested against — pass the
+  //adapter's env straight through; it already carries biome and whatever the host set.
+  SoundscapeStreamer.prototype.update = function(listenerPos, ctx){
     if(!this.manifest) return [];
-    var active = R.selectActive(this.manifest.emitters, listenerPos, this.streamRadius);
+    var active = R.selectActive(this.manifest.emitters, listenerPos, this.streamRadius, ctx);
     for(var i = 0; i < active.length; i++){
       if(active[i].assetId != null) this.ensureAsset(active[i].assetId);
     }
+    //Painted regions follow the listener, not the emitter radius: an area emitter has no
+    //position to be "in range" of, so its mask is what decides audibility.
+    this.updateMasks(listenerPos);
     return active;
   };
+
+  //The manifest's sequenced beds (music / radio), or [] — additive key, so an older manifest
+  //simply has none.
+  SoundscapeStreamer.prototype.playlists = function(){
+    return (this.manifest && this.manifest.playlists) || [];
+  };
+
+  //--- endless-audio descriptors -----------------------------------------------------------
+  //Grain tables / texture statistics live in sidecars, one per (clip, mode), because a grain
+  //table dwarfs the whole rest of the manifest. Fetched LAZILY, the first time a bed using
+  //one comes into range, and cached forever after — there are only ever a handful.
+  //
+  //Absent, unfetched or malformed all return null, and the caller plays the clip as an
+  //ordinary loop. That degradation is deliberate: a repeating bed is a far better failure
+  //than a silent one, and it is what an older runtime does with this manifest anyway.
+  SoundscapeStreamer.prototype.texture = function(assetId, kind){
+    if(!this.manifest || !this.manifest.textures) return null;
+    var key = assetId + ':' + kind;
+    this._textures = this._textures || {};
+    var c = this._textures[key];
+    if(c) return c.desc || null;
+
+    var entry = null, list = this.manifest.textures;
+    for(var i = 0; i < list.length; i++){
+      if(list[i] && list[i].assetId === assetId && list[i].kind === kind){ entry = list[i]; break; }
+    }
+    if(!entry || !entry.url){ this._textures[key] = { desc: null }; return null; }
+
+    var self = this, slot = this._textures[key] = { pending: true, desc: null };
+    var url = /^https?:|^\//.test(entry.url) ? entry.url : this.baseUrl + entry.url;
+    (this.fetcher || fetch)(url)
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(doc){ slot.desc = _inflateTexture(doc); slot.pending = false; },
+            function(){ slot.pending = false; });
+    return null;
+  };
+
+  //The sidecar's on-disk form back into what core/texture consumes. A grain table travels as
+  //base64 (a 20k-grain graph is ~160 kB that way and ~700 kB as a decimal array); statistics
+  //are small enough to be plain JSON and need nothing done to them.
+  function _inflateTexture(doc){
+    if(!doc) return null;
+    if(doc.kind !== 'grain') return doc;
+    if(typeof doc.neighbours !== 'string') return doc;   //already inflated
+    var nb = _b64(doc.neighbours), w = _b64(doc.weights);
+    return {
+      kind: 'grain', version: doc.version,
+      grainMs: doc.grainMs, hopMs: doc.hopMs, count: doc.count, k: doc.k,
+      neighbours: new Int16Array(nb.buffer, nb.byteOffset, nb.byteLength / 2),
+      weights: w
+    };
+  }
+  function _b64(s){
+    if(typeof atob !== 'undefined'){
+      var bin = atob(s), out = new Uint8Array(bin.length);
+      for(var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    return new Uint8Array(Buffer.from(s, 'base64'));
+  }
 
   R.SoundscapeStreamer = SoundscapeStreamer;
 })(Echo.runtime.streaming);

@@ -34,12 +34,37 @@ Echo.core.worker = Echo.core.worker || {};
   //we rebuild via the shared factory so the Worker reconstructs them exactly as the
   //adapter would.
   PhysicsResolver.prototype.setEmitters = function(list){
-    var EM = Echo.core.emitters, out = [];
+    var EM = Echo.core.emitters, MK = Echo.core.masks, out = [];
     for(var i = 0; i < list.length; i++){
       var e = list[i];
-      out.push((e && typeof e.toSlot === 'function') ? e : EM.fromEntry(e));
+      var em = (e && typeof e.toSlot === 'function') ? e : EM.fromEntry(e);
+      //Painted-region beds: bind the sampler the descriptor could not carry (functions do
+      //not structured-clone). Unbound area emitters stay silent by design.
+      if(em && em.kind === 'area' && MK && this.maskSet) em.sampler = MK.makeSampler(this.maskSet);
+      out.push(em);
     }
     this.emitters = out;
+    return this;
+  };
+
+  //The painted mask set (core/masks.fromHeader output). Plain data — Uint8Array + POJOs — so
+  //it structured-clones to the worker intact; only the SAMPLER has to be rebuilt this side.
+  PhysicsResolver.prototype.setMasks = function(set){
+    this.maskSet = set || null;
+    //Rebind anything already live, or a mask arriving after the emitters would never attach.
+    if(this.emitters && this.emitters.length) this.setEmitters(this.emitters);
+    return this;
+  };
+
+  //One streamed mask tile. Masks are TILED and arrive over time, so the set posted at load is
+  //only a header — without this the worker would keep sampling a set that never gains a
+  //single tile and every painted bed would be silent on the threaded path specifically. (The
+  //main-thread path shares the object and would have worked, which is exactly the kind of
+  //"works in the editor, silent in the build" split worth spelling out.)
+  PhysicsResolver.prototype.putMaskTile = function(maskId, tileIdx, pixels){
+    var MK = Echo.core.masks;
+    if(!this.maskSet || !MK) return this;
+    MK.putTile(this.maskSet, maskId, tileIdx, pixels);
     return this;
   };
 
@@ -74,6 +99,22 @@ Echo.core.worker = Echo.core.worker || {};
     return this;
   };
 
+  //Pairwise line-of-sight inputs (core/los) — the "what's between us" answer the baked field
+  //structurally cannot give: it stores per-probe ENCLOSURE, so a hill between two open-air
+  //points reads as Δ0 and does nothing.
+  //
+  //NOTE `heightAt` is a FUNCTION and functions do not structured-clone. On the real worker
+  //path the host must instead post a sampled height grid and hand in a closure over it (or
+  //leave terrain LoS to the main thread); `boxes` are plain data and cross freely. This is
+  //why the setter takes both separately.
+  PhysicsResolver.prototype.setLineOfSight = function(opts){
+    opts = opts || {};
+    this.heightAt = typeof opts.heightAt === 'function' ? opts.heightAt : null;
+    this.losBoxes = opts.boxes || null;
+    this.losSamples = opts.samples || 24;
+    return this;
+  };
+
   //Resolve every emitter into `snapshot` (a SabSnapshot or LocalSnapshot — both expose a
   //flat `.floats` and the beginWrite/endWrite seqlock bracket). Slots with no emitter are
   //zeroed (flags=0 ⇒ inactive) so the consumer reclaims their voices. Returns the source
@@ -90,7 +131,13 @@ Echo.core.worker = Echo.core.worker || {};
     //sources naturally un-occluded (they sit at the listener → Δ = 0).
     var PF = Echo.core.bake && Echo.core.bake.probeField, pf = this.probeField, probe = null;
     var lp = this.listener.position, F = T.FIELD, src = this._srcScratch || (this._srcScratch = { x: 0, y: 0, z: 0 });
-    if(PF && pf) probe = this.probeSample = PF.sampleAt(pf, lp, this.probeSample || {});
+    if(PF && pf){
+      probe = this.probeSample = PF.sampleAt(pf, lp, this.probeSample || {});
+      //Room's dominant open direction, for AreaEmitter's bed aim (see its toSlot).
+      var av = this._arrival || (this._arrival = { x: 0, y: 0, z: 0 });
+      av.x = probe.arrivalX; av.y = probe.arrivalY; av.z = probe.arrivalZ;
+      if(this.env) this.env.arrival = av;
+    }
 
     snapshot.beginWrite();                                //→ odd seq (SAB); no-op (local)
     for(var s = 0; s < max; s++) floats[s * fps + flagIdx] = 0;   //mark all inactive
@@ -99,10 +146,17 @@ Echo.core.worker = Echo.core.worker || {};
       if(e.id < 0 || e.id >= max) continue;              //out-of-range id ⇒ skip
       var base = e.id * fps;
       e.toSlot(floats, base, this.listener, this.env);
-      if(probe && floats[base + flagIdx]){
+      //Line of sight needs NO bake, so this runs whenever either input is present.
+      var LOS = Echo.core.los, losOn = LOS && (this.heightAt || (this.losBoxes && this.losBoxes.length));
+      if((probe || losOn) && floats[base + flagIdx] && !(floats[base + flagIdx] & T.FLAG_DRY)){
         src.x = floats[base + F.posX] + lp.x; src.y = floats[base + F.posY] + lp.y; src.z = floats[base + F.posZ] + lp.z;
-        PF.applySlot(floats, base,
-          PF.occlusionDelta(pf, probe, src, this._occScratch || (this._occScratch = {})), probe);
+        var occ = PF.occlusionDelta(pf, probe, src, this._occScratch || (this._occScratch = {}));
+        if(losOn){
+          LOS.applyBands(occ, LOS.bandsFor(lp, src,
+            { heightAt: this.heightAt, boxes: this.losBoxes, samples: this.losSamples },
+            this._losScratch || (this._losScratch = {})));
+        }
+        PF.applySlot(floats, base, occ, probe);
       }
       if(med && MED && MED.applySlot) MED.applySlot(floats, base, med, amt); //global percept
     }

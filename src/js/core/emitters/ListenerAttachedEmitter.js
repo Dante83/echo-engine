@@ -18,6 +18,12 @@ Echo.core.emitters = Echo.core.emitters || {};
     //Small offset from the head, listener-local (e.g. slightly in front). Default: dead
     //centre so HRTF is neutral and it reads as "inside the head."
     this.offset = opts.offset || { x: 0, y: 0, z: 0 };
+    //DRY BY DEFAULT. probe-field's header has always said head-locked sources must be
+    //exempted from baked room acoustics — they have no world position, so their Δ-occlusion
+    //is meaningless and raising their wetness drowns the player's own breathing in cave
+    //reverb. The flag is how that exemption is actually expressed; opt back in with
+    //dry:false if you genuinely want a head-locked source to sit in the room.
+    this.dry = opts.dry !== false;
   }
   ListenerAttachedEmitter.prototype = Object.create(E.Emitter.prototype);
   ListenerAttachedEmitter.prototype.constructor = ListenerAttachedEmitter;

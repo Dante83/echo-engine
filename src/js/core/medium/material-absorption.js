@@ -67,9 +67,17 @@ Echo.core.medium = Echo.core.medium || {};
   //Register/override a material (e.g. the bake step injecting project-specific surfaces).
   //scattering/transmission are optional; unset falls back to the default entry's values
   //so pre-v2 callers keep working.
+  //
+  //Accepts BOTH absorption shapes, because two are already in the wild: this table's own
+  //flat {low,mid,high,…} and a-faraway-land's nested {absorption:{low,mid,high}, scattering,
+  //transmission} (what it writes as the manifest's materialAcoustics block). Normalising
+  //here — at the single ingest point — means no caller has to reshape, and there is one
+  //place to look when a third producer appears.
   M.registerMaterial = function(name, coeffs){
+    coeffs = coeffs || {};
+    var abs = coeffs.absorption || coeffs;
     TABLE[name] = {
-      low: coeffs.low, mid: coeffs.mid, high: coeffs.high,
+      low: abs.low, mid: abs.mid, high: abs.high,
       scattering: coeffs.scattering != null ? coeffs.scattering : TABLE.default.scattering,
       transmission: coeffs.transmission || TABLE.default.transmission
     };

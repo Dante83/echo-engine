@@ -34,7 +34,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.buses = { master: this.master, reverb: this.reverb.input };
     this.pool = new S.VoicePool(ctx, this.buses, {
       capacity: opts.maxVoices || 24,
-      smoothing: opts.smoothing
+      smoothing: opts.smoothing,
+      releaseSec: opts.releaseSec
     });
 
     //Spawn grace: on the threaded paths a voice is spawned main-thread but its slot only
@@ -61,12 +62,35 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return v;
   };
 
+  //Bind sourceId → voice and start a LIVE STREAM (an <audio> element) rather than a buffer.
+  //Same voice, same chain, same everything downstream — see SourceVoice.playStream.
+  Engine.prototype.spawnStream = function(sourceId, mediaEl, opts){
+    var v = this.pool.allocate(sourceId);
+    if(!v) return null;
+    v.playStream(mediaEl, opts || {});
+    return v;
+  };
+
+  //Bind sourceId → voice and start an ENDLESS TEXTURE (grain graph or statistical
+  //resynthesis). One voice per cloud, however many grains it is internally — see
+  //SourceVoice.playTexture.
+  Engine.prototype.spawnTexture = function(sourceId, desc, opts){
+    var v = this.pool.allocate(sourceId);
+    if(!v) return null;
+    v.playTexture(desc, opts || {});
+    return v;
+  };
+
   //Apply one frame of params. Each slot i in [0,numSources) is sourceId i (slot index
   //IS the id, per the schema contract). Slots flagged inactive are skipped; a live voice
   //whose slot went inactive is freed so its PannerNode is reclaimed.
   Engine.prototype.update = function(floats, numSources){
     var T = Echo.core.thread;
     var fps = T.FIELDS_PER_SOURCE, FLAG_ACTIVE = T.FLAG_ACTIVE, flagIdx = T.FIELD.flags;
+    //Texture voices schedule their next grains / envelope block from here. It has to happen
+    //on some main-thread clock, and this is the one every other per-voice update already
+    //rides — a separate timer would be a second thing to start, stop and keep in step.
+    this.pumpTextures();
     for(var i = 0; i < numSources; i++){
       var base = i * fps;
       var active = (floats[base + flagIdx] | 0) & FLAG_ACTIVE;
@@ -81,6 +105,15 @@ Echo.core.spatializer = Echo.core.spatializer || {};
           this.pool.free(i);
         }
       }
+    }
+  };
+
+  //Advance every voice currently running an endless texture. Cheap when none are: the pool
+  //is a couple of dozen entries and the check is a null test.
+  Engine.prototype.pumpTextures = function(){
+    var voices = this.pool.voices;
+    for(var i = 0; i < voices.length; i++){
+      if(voices[i]._texture) voices[i].pumpTexture();
     }
   };
 
@@ -124,7 +157,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return this;
   };
 
-  Engine.prototype.free = function(sourceId){ this.pool.free(sourceId); return this; };
+  Engine.prototype.free = function(sourceId, fadeSec){ this.pool.free(sourceId, fadeSec); return this; };
   Engine.prototype.freeAll = function(){
     for(var i = 0; i < this.pool.voices.length; i++){
       var v = this.pool.voices[i];
