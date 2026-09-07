@@ -21,6 +21,15 @@
 //  call setContext, which reads as a bug the first time an author hits it. Strict callers
 //  pass requireContext:true and get silence-until-told instead.
 //
+//⚠ `ctx.wind` IS METRES PER SECOND, and so are a condition's windMin/windMax.
+//
+//Written down because for a while it was written nowhere, in either repo. The producer is
+//a-faraway-land's core/wind-field.js, which speaks m/s throughout — a host feeds this
+//`WindField.state(t).speedMs` at the listener. Get it wrong in either direction and every
+//wind-gated sound fires in the wrong conditions with NOTHING ANYWHERE ERRORING, because a
+//range that never matches is indistinguishable from a world where those sounds are just rare.
+//For scale: 5 m/s is a fresh breeze, 20 m/s is a gale, 33 m/s is a hurricane.
+//
 //Pure — no Web Audio, no DOM — so the Worker, the main thread and the Node tests share it.
 
 Echo.core = Echo.core || {};

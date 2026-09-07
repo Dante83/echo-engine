@@ -99,6 +99,11 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     var fwd = pose ? pose.fwd : readForward(obj);
     var up  = pose ? pose.up  : readUp(obj);
     this.listenerPos = pos;
+    //Kept, not just forwarded. Anything head-relative needs to know which way the head is
+    //pointing — wind on the ears is the obvious one, and it is not derivable from the pose
+    //the Engine was handed because that is expressed in the listener's own frame.
+    this.listenerFwd = fwd;
+    this.listenerUp = up;
     this.engine.setListener({ x: 0, y: 0, z: 0 },
       { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z });
   };
@@ -108,14 +113,24 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   //on a later sync. Factored out because it is needed in TWO places now — a first spawn and a
   //re-spawn after the engine reclaimed the voice — and those must not drift apart.
   SceneAdapter.prototype._startVoice = function(id, entry){
-    var buf = (entry.assetId != null && this.streamer) ? this.streamer.cache.get(entry.assetId) : null;
+    //`entry.buffer` is an AudioBuffer the caller made itself, with no asset and no manifest —
+    //the one-shot twin of `textureDesc` below. A creak has no recording to name because it is
+    //synthesised at load from the tree's own height.
+    var buf = entry.buffer ||
+      ((entry.assetId != null && this.streamer) ? this.streamer.cache.get(entry.assetId) : null);
     if(entry.assetId != null && !buf) return false;
     //Endless audio: `synth` asks for the clip to be re-synthesised rather than looped. The
     //descriptor is fetched lazily, so the first pass through here usually has none — the
     //bed loops until it lands, and the next sync() that re-spawns it picks up the texture.
     //Looping meanwhile is the right failure; silence would not be.
-    var tex = (entry.synth && this.streamer && this.streamer.texture)
-      ? this.streamer.texture(entry.assetId, entry.synth) : null;
+    //An entry may carry its descriptor INLINE rather than naming one in the manifest. That is
+    //how a DERIVED source works — the wind layer builds a descriptor from the wind field and
+    //the surface under it, and there is no asset to name because there is no recording. The
+    //object is shared by reference on purpose: TextureStats' generator re-reads it every
+    //block, so the owner retunes a running voice by writing into the same descriptor.
+    var tex = entry.textureDesc ||
+      ((entry.synth && this.streamer && this.streamer.texture)
+        ? this.streamer.texture(entry.assetId, entry.synth) : null);
     if(tex && this.engine.spawnTexture){
       this.engine.spawnTexture(id, tex, { buffer: buf, playbackRate: entry.playbackRate || 1 });
     }

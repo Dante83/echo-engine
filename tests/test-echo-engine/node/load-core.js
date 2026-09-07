@@ -39,6 +39,7 @@ const ORDER = [
   'runtime/PlaylistHost.js',
   'core/texture/GrainGraph.js',
   'core/texture/TextureStats.js',
+  'core/texture/WindVoice.js',
   'core/bake/probe-contract.js',
   'core/bake/probe-field.js',
   'core/worker/PhysicsResolver.js',
@@ -46,7 +47,8 @@ const ORDER = [
   'runtime/streaming/SoundscapeStreamer.js',
   'runtime/adapters/three-adapter.js',
   'runtime/adapters/a-sound.js',
-  'runtime/ThreadedEngine.js'
+  'runtime/ThreadedEngine.js',
+  'runtime/WindLayer.js'
 ];
 
 for(const rel of ORDER){

@@ -44,24 +44,91 @@ Echo.core.medium = Echo.core.medium || {};
   //CNOSSOS-derived work supports and would push higher still), not diffusion. 0.08
   //rather than the 0.05 floor because real grassland carries tussocks and hollows the
   //texture does not encode. See GROUND-ABSORPTION-SOURCES.md.
+  //── THE WIND BLOCK (additive) ───────────────────────────────────────────────────────────
+  //The three properties above say what a surface does to sound ARRIVING at it. This one says
+  //what sound it MAKES when wind blows over it — the emission half of the same surface.
+  //MIRRORED by a-faraway-land src/js/core/acoustics.js, whose copy carries the full
+  //derivation; the short version:
+  //
+  //  dMm       shed-element diameter in MILLIMETRES. Aeolian tone at f = St·U/d, St ≈ 0.2,
+  //            so f = 200·U/dMm Hz — a 1.2 mm pine needle sings at 917 Hz at 5.5 m/s and
+  //            2 kHz in a gale. The pitch rises with the wind; that is the whole effect.
+  //  spreadOct octaves of spread about that peak (a canopy has a distribution of diameters).
+  //  rustle    0..1, energy that is impulsive CONTACT rather than tonal shedding. Needles
+  //            barely touch (0.15); broad leaves slap each other (0.85). Drives envelope
+  //            SKEW and the modulation-rate lobe, not the spectrum.
+  //  tilt      dB/octave slope of the broadband floor.
+  //  level0    relative amplitude at the 5.5 m/s reference; 1.0 is the loudest row.
+  //  speedExp  pressure exponent in U. Aeolian tone is dipole: power ∝ U⁶, pressure ∝ U³.
+  //            Contact rustle is shallower (~2.4).
+  //  contactHz THE RHYTHM — where the impulsive energy sits on the modulation-rate axis. An
+  //            oak is dense and fast (25 Hz), a palm sparse and slow (9 Hz), sand very fine
+  //            (50 Hz). ⚠ This was a hardcoded 25 for every row until a palm was asked for:
+  //            each row had its own spectrum and they all shared one rhythm, and a palm and an
+  //            oak descriptor measured 0.20 octaves apart — indistinguishable, because at high
+  //            `rustle` the broadband floor swamps the Strouhal peak. Rhythm was doing more
+  //            work than the spectrum and only the spectrum was authorable.
+  //  creak     0..1, how much a trunk of this stick-slips when bent (a-faraway-land's
+  //            core/wind-creak). Wood does; a monocot column like a palm does not.
+  //
+  //'needleleaf' and 'broadleaf' are APPENDED, not replacements: 'foliage' stays, and stays
+  //deliberately between them, because every world authored before the split still says it.
   var TABLE = {
-    rock:    { low: 0.02, mid: 0.03, high: 0.04, scattering: 0.60, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //rough outcrop: hard but diffusing
-    stone:   { low: 0.02, mid: 0.03, high: 0.05, scattering: 0.15, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //dressed/flat: the slapback surface
-    sand:    { low: 0.15, mid: 0.40, high: 0.60, scattering: 0.35, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
-    soil:    { low: 0.15, mid: 0.45, high: 0.65, scattering: 0.40, transmission: { low: 0.00, mid: 0.00, high: 0.00 } },
-    grass:   { low: 0.20, mid: 0.55, high: 0.75, scattering: 0.08, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //absorbs, does not diffuse — see note
-    moss:    { low: 0.35, mid: 0.70, high: 0.90, scattering: 0.55, transmission: { low: 0.00, mid: 0.00, high: 0.00 } }, //soft, dark, dead
-    snow:    { low: 0.45, mid: 0.75, high: 0.90, scattering: 0.45, transmission: { low: 0.05, mid: 0.02, high: 0.00 } },
-    wood:    { low: 0.10, mid: 0.10, high: 0.12, scattering: 0.25, transmission: { low: 0.30, mid: 0.20, high: 0.10 } }, //the thin-wall bass leak
-    foliage: { low: 0.10, mid: 0.40, high: 0.70, scattering: 0.80, transmission: { low: 0.85, mid: 0.60, high: 0.35 } }, //hedges barely block, bass least
-    water:   { low: 0.01, mid: 0.02, high: 0.02, scattering: 0.10, transmission: { low: 0.02, mid: 0.01, high: 0.01 } }, //flat + huge impedance mismatch
-    default: { low: 0.10, mid: 0.20, high: 0.30, scattering: 0.40, transmission: { low: 0.10, mid: 0.05, high: 0.02 } }
+    //Bare rock in the open is very nearly silent — what makes rock sing is gaps and cavities,
+    //which is geometry neither repo analyses. A whistling gorge is an authored emitter.
+    rock:    { low: 0.02, mid: 0.03, high: 0.04, scattering: 0.60, transmission: { low: 0.00, mid: 0.00, high: 0.00 }, //rough outcrop: hard but diffusing
+               wind: { dMm: 40, spreadOct: 3, rustle: 1, tilt: -1.5, level0: 0.1, speedExp: 2.5, contactHz: 35, creak: 0 } },
+    stone:   { low: 0.02, mid: 0.03, high: 0.05, scattering: 0.15, transmission: { low: 0.00, mid: 0.00, high: 0.00 }, //dressed/flat: the slapback surface
+               wind: { dMm: 40, spreadOct: 3, rustle: 1, tilt: -1.2, level0: 0.08, speedExp: 2.5, contactHz: 35, creak: 0 } },
+    sand:    { low: 0.15, mid: 0.40, high: 0.60, scattering: 0.35, transmission: { low: 0.00, mid: 0.00, high: 0.00 }, //saltation is threshold-y; speedExp carries it
+               wind: { dMm: 0.5, spreadOct: 3, rustle: 0.9, tilt: -2, level0: 0.35, speedExp: 2.8, contactHz: 50, creak: 0 } },
+    soil:    { low: 0.15, mid: 0.45, high: 0.65, scattering: 0.40, transmission: { low: 0.00, mid: 0.00, high: 0.00 },
+               wind: { dMm: 1.5, spreadOct: 3, rustle: 0.95, tilt: -3, level0: 0.2, speedExp: 2.6, contactHz: 35, creak: 0 } },
+    //⚠ dMm is the blade EDGE, not the blade width — a 4 mm blade would hum at 275 Hz, and a
+    //meadow hisses. Same class of trap as `L = h` in a-land's wind field.
+    grass:   { low: 0.20, mid: 0.55, high: 0.75, scattering: 0.08, transmission: { low: 0.00, mid: 0.00, high: 0.00 }, //absorbs, does not diffuse — see note
+               wind: { dMm: 0.8, spreadOct: 1.8, rustle: 0.5, tilt: -3, level0: 0.55, speedExp: 2.7, contactHz: 30, creak: 0 } },
+    moss:    { low: 0.35, mid: 0.70, high: 0.90, scattering: 0.55, transmission: { low: 0.00, mid: 0.00, high: 0.00 }, //soft, dark, dead
+               wind: { dMm: 2, spreadOct: 3, rustle: 1, tilt: -3.5, level0: 0.1, speedExp: 2.5, contactHz: 20, creak: 0 } },
+    snow:    { low: 0.45, mid: 0.75, high: 0.90, scattering: 0.45, transmission: { low: 0.05, mid: 0.02, high: 0.00 }, //spindrift: quiet, crisp
+               wind: { dMm: 0.6, spreadOct: 2.6, rustle: 0.85, tilt: -1.5, level0: 0.2, speedExp: 3, contactHz: 50, creak: 0 } },
+    //A trunk is 60 mm+ and sheds at ~18 Hz — below hearing, so all floor and no tone.
+    wood:    { low: 0.10, mid: 0.10, high: 0.12, scattering: 0.25, transmission: { low: 0.30, mid: 0.20, high: 0.10 }, //the thin-wall bass leak
+               wind: { dMm: 60, spreadOct: 2, rustle: 1, tilt: -2.5, level0: 0.1, speedExp: 2.5, contactHz: 20, creak: 1 } },
+    //THE PINE WHISPER: stiff needles shed cleanly and hardly touch — narrow, rising, tonal.
+    needleleaf: { low: 0.12, mid: 0.45, high: 0.75, scattering: 0.80, transmission: { low: 0.85, mid: 0.60, high: 0.35 },
+               wind: { dMm: 1.2, spreadOct: 1.3, rustle: 0.15, tilt: -3, level0: 0.8, speedExp: 3, contactHz: 30, creak: 0.9 } },
+    //THE RUSTLE: flat blades flutter and slap — broad, impulsive, strongly skewed.
+    broadleaf: { low: 0.10, mid: 0.40, high: 0.70, scattering: 0.80, transmission: { low: 0.85, mid: 0.60, high: 0.35 },
+               wind: { dMm: 4, spreadOct: 2.2, rustle: 0.85, tilt: -2.5, level0: 1, speedExp: 2.4, contactHz: 25, creak: 1 } },
+    //THE CLATTER — a genuine THIRD process, not a blend. A frond is PINNATE (a stiff rachis
+    //carrying long flat leaflets in a comb), so the shedding element is a ~10 mm leaflet edge.
+    //But the spectrum is not where it differs: a palm and an oak descriptor sit 0.20 octaves
+    //apart. `contactHz` is — sparse dry knocks at 9 Hz against an oak's dense rush at 25.
+    //⚠ And it does not creak: a palm trunk is a fibrous monocot column that bends without the
+    //stick-slip release that makes wood complain. Same for bamboo.
+    palm:    { low: 0.1, mid: 0.38, high: 0.65, scattering: 0.75, transmission: { low: 0.88, mid: 0.65, high: 0.4 },
+               wind: { dMm: 10, spreadOct: 2.4, rustle: 0.8, tilt: -2, level0: 0.95, speedExp: 2.3, contactHz: 9, creak: 0 } },
+    foliage: { low: 0.10, mid: 0.40, high: 0.70, scattering: 0.80, transmission: { low: 0.85, mid: 0.60, high: 0.35 }, //hedges barely block, bass least
+               wind: { dMm: 2.5, spreadOct: 2.2, rustle: 0.6, tilt: -3, level0: 0.9, speedExp: 2.6, contactHz: 20, creak: 0.85 } },
+    //⚠ a-water owns wind-over-water. This row is only spray at the edge of a puddle.
+    water:   { low: 0.01, mid: 0.02, high: 0.02, scattering: 0.10, transmission: { low: 0.02, mid: 0.01, high: 0.01 }, //flat + huge impedance mismatch
+               wind: { dMm: 1, spreadOct: 3, rustle: 0.95, tilt: -2, level0: 0.15, speedExp: 3, contactHz: 45, creak: 0 } },
+    default: { low: 0.10, mid: 0.20, high: 0.30, scattering: 0.40, transmission: { low: 0.10, mid: 0.05, high: 0.02 },
+               wind: { dMm: 2, spreadOct: 2.6, rustle: 0.9, tilt: -2.5, level0: 0.15, speedExp: 2.6, contactHz: 25, creak: 0 } }
   };
 
   M.MATERIALS = TABLE;
 
   M.absorptionFor = function(material){
     return TABLE[material] || TABLE.default;
+  };
+
+  //The emission half: what this surface SOUNDS LIKE in wind. Never null — an unknown surface
+  //gets the default row, because a wind voice with no parameters is a crash, not a silence.
+  M.windFor = function(material){
+    var e = TABLE[material];
+    return (e && e.wind) || TABLE.default.wind;
   };
 
   //Register/override a material (e.g. the bake step injecting project-specific surfaces).
@@ -76,10 +143,16 @@ Echo.core.medium = Echo.core.medium || {};
   M.registerMaterial = function(name, coeffs){
     coeffs = coeffs || {};
     var abs = coeffs.absorption || coeffs;
+    //⚠ KEEP THE WIND BLOCK. This rebuilds the entry from scratch, so a manifest registering a
+    //project material that happens to be named after a surface type ('grass', 'sand') would
+    //otherwise strip the emission half off it and silence that surface's wind with nothing
+    //logged. Prior entry first, then the type default — never nothing.
+    var prev = TABLE[name];
     TABLE[name] = {
       low: abs.low, mid: abs.mid, high: abs.high,
       scattering: coeffs.scattering != null ? coeffs.scattering : TABLE.default.scattering,
-      transmission: coeffs.transmission || TABLE.default.transmission
+      transmission: coeffs.transmission || TABLE.default.transmission,
+      wind: coeffs.wind || (prev && prev.wind) || TABLE.default.wind
     };
     return TABLE[name];
   };

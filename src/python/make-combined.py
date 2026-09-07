@@ -74,6 +74,10 @@ JS_FILES = [
     #small descriptor. SourceVoice.playTexture is the consumer.
     'core/texture/GrainGraph.js',
     'core/texture/TextureStats.js',
+    #Wind as statistics rather than as a recording: aeroacoustics -> a TextureStats
+    #descriptor, retuned in place per block from a live wind field. AFTER TextureStats,
+    #which owns COMPRESS, MOD_RATES and erbBands and which this reads rather than restates.
+    'core/texture/WindVoice.js',
 
     #Phase 4 — baked acoustics: the frozen contract + the consumption half
     #(a-faraway-land's SoundProbeBake produces the fields this side drinks).
@@ -100,6 +104,10 @@ JS_FILES = [
     #never touches the adapter, so anything wired only adapter-side is inaudible while
     #authoring and fine in the build. That split is expensive to debug; don't reintroduce it.
     'runtime/PlaylistHost.js',
+    #Wind: a source list from a-faraway-land becomes a set of texture voices that are
+    #RETUNED in place per block rather than re-spawned. After the adapters (it hangs off
+    #SceneAdapter.extraEmitters) and after core/texture/WindVoice, which builds what it tunes.
+    'runtime/WindLayer.js',
 ]
 
 #NOTE: the AudioWorkletProcessor (core/worklet/echo-processor.js) and the physics
