@@ -113,7 +113,87 @@ Echo.core.texture = Echo.core.texture || {};
       this._common.push(new Biquad(Math.max(0.05, fc2), 1.2, this.rate));
     }
     this._commonScratch = null;
+
+    //THE NOISE GAIN OF EACH MODULATION BAND, divided out below.
+    //
+    //⚠ `desc.mod[b][m]` is an rms, and it can only mean that if every modulation band
+    //contributes its own weight and nothing else. It does not: a 0.5 Hz bandpass and a 64 Hz
+    //bandpass driven by the SAME unit-variance noise put out wildly different amounts of it
+    //(the noise gain is Σh[n]², which scales roughly with bandwidth). So the weights were
+    //being applied to terms of unequal size, the modulation spectrum came out tilted — 4 Hz
+    //measured FOUR TIMES stronger than the descriptor asked for — and the whole sum was then
+    //rescued by a hand-fitted `* 3.2`, which is only correct for whichever spectrum shape it
+    //happened to be fitted against.
+    //
+    //Measured once here instead, by summing the impulse response. Exact, allocation-free at
+    //run time, and it retires the magic number: with each band normalised to unit variance
+    //and `mod[b]` normalised to unit L2, `acc` arrives at unit variance BY CONSTRUCTION.
+    this._invG = new Float64Array(nm);
+    for(var m3 = 0; m3 < nm; m3++){
+      var fc3 = Math.max(0.05, Math.min(desc.modRates[m3], this.rate * 0.45));
+      this._invG[m3] = 1 / Math.sqrt(noiseGain(fc3, 1.2, this.rate));
+    }
+
+    //Per-band skew-map constants, recomputed only when `desc.skew[b]` actually moves — a
+    //running voice is retuned every block and its skew usually is not, so this keeps the
+    //solve off the hot path without giving up the live-retune contract.
+    this._skLast = new Float64Array(nb);
+    this._skLam = new Float64Array(nb);
+    this._skShift = new Float64Array(nb);
+    this._skInv = new Float64Array(nb);
+    for(var b3 = 0; b3 < nb; b3++) this._skLast[b3] = NaN;
   }
+
+  //Σ h[n]² for one Biquad, by running an impulse through it until the tail stops mattering.
+  //Analytic closed forms for this exist and are easy to get subtly wrong; this is measured
+  //from the SAME class the generator runs, so it cannot disagree with it. Once per voice.
+  function noiseGain(fc, q, rate){
+    var f = new Biquad(fc, q, rate), sum = 0, x = 1;
+    //A 0.05 Hz pole at 400 Hz rings for ~42k samples; the cap is well clear of that and the
+    //convergence test ends it far earlier for every band that is not at the very bottom.
+    for(var i = 0; i < 200000; i++){
+      var y = f.step(x); x = 0;
+      sum += y * y;
+      if(i > 64 && y * y < sum * 1e-12) break;
+    }
+    return sum > 0 ? sum : 1;
+  }
+
+  //--- the skew map -------------------------------------------------------------------------
+  //
+  //⚠⚠ THE PREVIOUS MAP WAS NON-MONOTONIC AND MANUFACTURED THE VERY EVENTS IT WAS SHAPING.
+  //It was `f(z) = z + (s/4)(z² − 1)`, whose derivative `1 + (s/2)z` is ZERO at `z = −2/s`.
+  //At the skew 1.8 the wind rows ask for, that turning point sits at z = −1.11 — inside 1.2σ
+  //— so the bottom 13% of the distribution FOLDED and came back out as positive excursions:
+  //f(−3) = +0.60, f(−4) = +2.75. The long quiet stretches that are the entire point of a
+  //positively skewed envelope became its LOUDEST peaks, and `^(1/COMPRESS)` then expanded
+  //them. A resonant low band driven by that rings — it sounds like dripping water, and that
+  //is exactly what it sounded like. The map was only honest for about skew < 0.6.
+  //
+  //The replacement is an exponential tilt, standardised. For z ~ N(0,1) the variable
+  //`e^(λz)` is lognormal, so with u = λ²:
+  //
+  //    z' = (exp(λz − u/2) − 1) / √(e^u − 1)
+  //
+  //has mean 0, variance 1, and skew exactly `(e^u + 2)·√(e^u − 1)` — solve that for u and the
+  //map delivers the REQUESTED skew rather than an approximation of it. It is monotonic for
+  //every λ, and instead of reflecting it bottoms out at −1/√(e^u − 1), which is what a sparse
+  //envelope physically does: it goes quiet, not negative-then-loud.
+  //
+  //Bisection rather than Newton because the target is monotonic in u and this runs once per
+  //skew CHANGE (not per sample, not per block), so robustness is worth more than iterations.
+  T.skewLambda = function(skew){
+    if(!(skew > 1e-4)) return null;
+    var lo = 0, hi = 4, u = 0, i, eu;
+    for(i = 0; i < 60; i++){
+      u = 0.5 * (lo + hi);
+      eu = Math.exp(u);
+      if((eu + 2) * Math.sqrt(eu - 1) < skew) lo = u; else hi = u;
+    }
+    u = 0.5 * (lo + hi);
+    eu = Math.exp(u);
+    return { lam: Math.sqrt(u), shift: 0.5 * u, inv: 1 / Math.sqrt(eu - 1) };
+  };
 
   //Box-Muller, so the driving noise is Gaussian. Uniform noise through the shaping below
   //gives a flatter-than-natural envelope distribution.
@@ -151,18 +231,29 @@ Echo.core.texture = Echo.core.texture || {};
       var wc = Math.sqrt(rho), wi = Math.sqrt(1 - rho);
       var mean = d.mean[b], std = d.std[b];
       var skew = d.skew ? d.skew[b] : 0;
+      //Re-solve the skew map only if this band's skew moved since the last block.
+      if(!(skew === this._skLast[b])){
+        var sk = T.skewLambda(skew);
+        this._skLast[b] = skew;
+        this._skLam[b] = sk ? sk.lam : 0;
+        this._skShift[b] = sk ? sk.shift : 0;
+        this._skInv[b] = sk ? sk.inv : 0;
+      }
+      var lam = this._skLam[b], shift = this._skShift[b], sinv = this._skInv[b];
+      var invG = this._invG;
       for(var i = 0; i < n; i++){
         var x = this._gauss(), acc = 0;
         for(var m = 0; m < this.nMod; m++){
           var indep = mods[m].step(x);
-          acc += (modRms[m] || 0) * (wi * indep + wc * common[m * n + i]);
+          //÷ each modulation band's own noise gain, so `modRms` is the weight it claims to be.
+          acc += (modRms[m] || 0) * invG[m] * (wi * indep + wc * common[m * n + i]);
         }
-        //`acc` now has the right modulation SPECTRUM but arbitrary scale, and is roughly
-        //Gaussian. Give it the measured mean and spread, then bend it toward the measured
-        //SKEW — textures are almost always positively skewed (long quiet stretches punctuated
-        //by louder events), and a symmetric envelope is the difference between rain and hiss.
-        var z = acc * 3.2;                   //filterbank output is far below unit variance
-        if(skew) z = z + skew * 0.25 * (z * z - 1);
+        //`acc` is now unit-variance and roughly Gaussian, with the right modulation SPECTRUM.
+        //Bend it to the measured SKEW — textures are almost always positively skewed (long
+        //quiet stretches punctuated by louder events), and a symmetric envelope is the
+        //difference between rain and hiss — then give it the measured mean and spread.
+        var z = acc;
+        if(lam) z = (Math.exp(lam * z - shift) - 1) * sinv;
         var e = mean + std * z;
         //Undo the analysis compression. Negative compressed values are silence, not a
         //negative gain — clamping rather than reflecting is what keeps quiet stretches quiet.

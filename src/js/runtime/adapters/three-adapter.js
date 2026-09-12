@@ -317,10 +317,24 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       var L = this.live[k];
       //Refresh position from the (possibly moving) entry each frame — static manifest
       //emitters are unchanged; hand-placed/attached entries track their entity.
-      if(L.entry && L.entry.position && L.emitter.position){
-        L.emitter.position.x = L.entry.position[0];
-        L.emitter.position.y = L.entry.position[1];
-        L.emitter.position.z = L.entry.position[2];
+      //
+      //⚠ TWO ENTRY SHAPES ARE IN THE WILD and Emitter.fromEntry's vec() treats them
+      //OPPOSITELY, so this has to as well:
+      //  array [x,y,z] (soundscape.json, echo-emitter) — vec() COPIED it into a new {x,y,z},
+      //    so the copy has to be re-read from the entry every frame or the source never moves.
+      //  object {x,y,z} (WindLayer and its creaks) — vec() kept the SAME object, so the
+      //    emitter's position IS the entry's, and WindLayer pans a voice by writing into it.
+      //Indexing [0]/[1]/[2] into the object form wrote `undefined` straight into the live
+      //emitter (and, being the same object, destroyed the entry's copy too), which is a NaN
+      //distance, a NaN gain, and an AudioParam throw on the first frame a wind voice was live
+      //— on the first world that ever mounted echo-soundscape and the wind layer together.
+      //
+      //IDENTITY IS THE TEST, not the shape: if they are already the same object there is
+      //nothing to copy, and copying is exactly what breaks it.
+      var ep = L.entry && L.entry.position, P = L.emitter.position;
+      if(ep && P && ep !== P){
+        if(Array.isArray(ep)){ P.x = ep[0]; P.y = ep[1]; P.z = ep[2]; }
+        else { P.x = ep.x; P.y = ep.y; P.z = ep.z; }
       }
       L.emitter.toSlot(this.floats, L.id * fps, listener, env);
       if(probe || this._losActive()) this._applyProbe(L.id * fps, probe);

@@ -11,6 +11,8 @@
 //  · an entry shape the adapter does not spawn (wrong kind, missing field) → no voice, no error
 //  · `textureDesc` not reaching spawnTexture → a voice that plays nothing
 //  · the position object being COPIED rather than shared → a source that never pans
+//  · SceneAdapter.update's per-frame position refresh writing over a SHARED position
+//    object → a NaN gain and an AudioParam throw on the first frame a voice is live
 //  · a key that churns per frame → a voice that restarts, i.e. a click, every frame
 //  · retune not reaching the running generator → wind that never responds to wind
 
@@ -145,6 +147,34 @@ test('position is shared by reference, so a moving source really pans', async ()
   eq(em.position.z, 25, 'and the new z');
 });
 
+test('the REAL frame loop does not break that: SceneAdapter.update()', async () => {
+  //⚠ EVERY OTHER TEST HERE HAND-ROLLS THE FRAME — render() calls sync() and then toSlot()
+  //directly, which is why this shipped green. The real SceneAdapter.update() does one more
+  //thing first: it refreshes each live emitter's position from its entry, and it read
+  //`entry.position[0..2]` — `undefined` on the {x,y,z} entries the wind layer builds, and
+  //(same object) it destroyed the entry's copy on the way past. That is a NaN distance, a NaN
+  //gain, and AudioParam.setTargetAtTime throwing on the first frame a wind voice was live, on
+  //the first world that ever mounted echo-soundscape and the wind layer at once.
+  //
+  //The test above proves the reference is shared. Only this one proves the FRAME honours it.
+  const ctx = new OfflineAudioContext(2, Math.floor(SR * WINDOW_S), SR);
+  const { adapter, wind } = rig(ctx);
+  wind.setSources([src({ x: 10, y: 3, z: -4 })]);
+  adapter.update(1 / 60, null, {});                 //the whole real path, throw and all
+  const rec = adapter.live['wind:n:1'];
+  ok(!!rec, 'the source is live after a real frame');
+  eq(rec.emitter.position.x, 10, 'and the emitter still knows where it is');
+  eq(rec.emitter.position.z, -4, 'in z too');
+  const g = adapter.floats[rec.id * T.FIELDS_PER_SOURCE + T.FIELD.gain];
+  ok(isFinite(g) && g > 0, 'and it resolved a finite, non-zero gain (got ' + g + ')');
+
+  //...and it still pans. A refresh that simply did nothing would also pass the asserts above.
+  wind.setSources([src({ x: -40, y: 3, z: 25 })]);
+  adapter.update(1 / 60, null, {});
+  eq(rec.emitter.position.x, -40, 'a moved source still moves through the real frame');
+  eq(rec.emitter.position.z, 25, 'in z too');
+});
+
 test('a hard-left and a hard-right source really land on different ears', async () => {
   //The point of the whole ladder: a lone tree is OVER THERE. If this fails the sources exist
   //but are effectively an ambient bed, which is exactly what we were asked not to build.
@@ -227,14 +257,23 @@ test('the global level is compressed, but the local differences are not', async 
 test('the ear voice is head-locked and DRY', async () => {
   const state = { speedMs: 12, dirDeg: 270, turbulenceIntensity: 0.25, gustFactor: 1.5 };
   const { adapter, buf } = await render(WINDOW_S, () => [], { ear: state });
-  eq(adapter.extraEmitters.length, 1, 'the ear voice exists with no world sources at all');
-  const em = adapter.live['wind:ear'].emitter;
-  eq(em.kind, 'listener', 'and it is listener-attached, so it cannot pan');
-  //A head-locked source must bypass the room, or a cave puts its tail inside your skull.
+  //TWO of them, left and right — see the note in setEar. One head-locked MONO voice at the top
+  //of the mix makes the whole world sound mono, because everything that can pan is underneath
+  //something that cannot.
+  eq(adapter.extraEmitters.length, 2, 'both ear voices exist with no world sources at all');
   const fps = T.FIELDS_PER_SOURCE, F = T.FIELD;
-  const arr = new Float32Array(fps);
-  em.toSlot(arr, 0, { position: { x: 0, y: 0, z: 0 } }, {});
-  ok((arr[F.flags] | 0) & T.FLAG_DRY, 'and its slot is flagged DRY');
+  ['wind:ear:l', 'wind:ear:r'].forEach(id => {
+    const em = adapter.live[id].emitter;
+    eq(em.kind, 'listener', id + ' is listener-attached, so it cannot be left behind');
+    //A head-locked source must bypass the room, or a cave puts its tail inside your skull.
+    const arr = new Float32Array(fps);
+    em.toSlot(arr, 0, { position: { x: 0, y: 0, z: 0 } }, {});
+    ok((arr[F.flags] | 0) & T.FLAG_DRY, id + "'s slot is flagged DRY");
+  });
+  //…and they must sit on OPPOSITE sides, or the pair is pointless.
+  const lx = adapter.live['wind:ear:l'].emitter.offset.x;
+  const rx = adapter.live['wind:ear:r'].emitter.offset.x;
+  ok(lx < 0 && rx > 0, 'the two ears are offset to opposite sides (' + lx + ', ' + rx + ')');
   ok(rms(buf, 0) > 1e-5, 'and it makes a sound');
 });
 
@@ -252,13 +291,31 @@ test('turning your head changes the ear voice, and nothing else', async () => {
     for(let i = 0; i < d.mean.length; i++){ const a = Math.pow(d.mean[i], 1 / W.COMPRESS); s += a * a; }
     return Math.sqrt(s);
   };
+  //Summed over BOTH ears: the |dot| shape is what this test is about, and the left/right
+  //split below it is a separate claim asserted separately.
   const mk = fwd => {
     const ctx = new OfflineAudioContext(2, Math.floor(SR * WINDOW_S), SR);
     const { adapter, wind } = rig(ctx);
     adapter.listenerFwd = fwd;
     wind.setEar(state, fwd);
-    return total(wind._earDesc);
+    return wind._ears.reduce((a, e) => a + total(e.desc), 0) / wind._ears.length;
   };
+  //THE PAIR IS NOT DECORATIVE: the balance between the ears must FLIP when the wind swings to
+  //the other side, or turning your head moves a level and nothing else — which is precisely
+  //what "it feels mono" was.
+  const bal = dirDeg => {
+    const ctx = new OfflineAudioContext(2, Math.floor(SR * WINDOW_S), SR);
+    const { adapter, wind } = rig(ctx);
+    const fwd = { x: 0, y: 0, z: -1 };
+    adapter.listenerFwd = fwd;
+    wind.setEar(Object.assign({}, state, { dirDeg: dirDeg }), fwd);
+    return total(wind._ears[0].desc) / total(wind._ears[1].desc);
+  };
+  const fromWest = bal(270), fromEast = bal(90);
+  note('L/R balance: wind from the west ' + fromWest.toFixed(2) + ', from the east ' + fromEast.toFixed(2));
+  ok(Math.abs(Math.log(fromWest)) > 0.2, 'a broadside wind is audibly louder in one ear (ratio ' +
+     fromWest.toFixed(2) + ')');
+  approx(fromWest * fromEast, 1, 0.05, 'and the two sides are mirror images, not a fixed lean');
   //Wind comes FROM 270° (the west), so it travels east: +x. Facing +x is straight downwind
   //(|dot| = 1); facing -z is broadside (dot = 0), which is the loud case — a flow ACROSS the
   //pinna separates and roars where one along the head does so less.
@@ -270,6 +327,38 @@ test('turning your head changes the ear voice, and nothing else', async () => {
   approx(broadside / downwind, 1 / 0.55, 0.01, 'broadside is the loud case, by the authored shape');
   approx(upwind, downwind, 1e-9, 'and it is symmetric: straight into it and straight away from ' +
          'it are the same, because what matters is flow ACROSS the ear');
+});
+
+test('the ear BREATHES, because it is driven by the local wind and not the mean', () => {
+  //⚠⚠ THE FAULT THIS EXISTS FOR: `getWind()` is the free stream — the synoptic + diurnal MEAN.
+  //Measured on a real field over 60 s at one point it moves from 3.2793 to 3.2877 m/s: a range
+  //of 0.26%, flat by construction. `getWindAt(x, z)` at the same point has sd 21.6% and swings
+  //1.36 → 4.02 m/s. The world voices were always driven from the second one; the ear was driven
+  //from the first, so the loudest voice in an open field was the only one that never breathed,
+  //and it sounded exactly like that — "a steady roar".
+  const W = Echo.core.texture;
+  const state = { speedMs: 3.28, dirDeg: 270, turbulenceIntensity: 0.22 };
+  const total = d => {
+    let s = 0;
+    for(let i = 0; i < d.mean.length; i++){ const a = Math.pow(d.mean[i], 1 / W.COMPRESS); s += a * a; }
+    return Math.sqrt(s);
+  };
+  const at = local => {
+    const ctx = new OfflineAudioContext(2, Math.floor(SR * WINDOW_S), SR);
+    const { adapter, wind } = rig(ctx);
+    const fwd = { x: 0, y: 0, z: -1 };
+    adapter.listenerFwd = fwd;
+    wind.setEar(state, fwd, local);
+    return wind._ears.reduce((a, e) => a + total(e.desc), 0);
+  };
+  //The lull and the peak of one real gust at that mean.
+  const lull = at(1.36), peak = at(4.02), mean = at(3.28);
+  const dB = 20 * Math.log10(peak / lull);
+  note('ear level lull->peak of one real gust: ' + dB.toFixed(1) + ' dB');
+  ok(dB > 6, 'a 1.36 -> 4.02 m/s gust moves the ear by only ' + dB.toFixed(1) +
+     ' dB — it is being driven by the mean again, and that is a steady roar');
+  //…and passing no local speed must fall back to the free stream rather than going silent.
+  approx(at(null) / mean, 1, 1e-6, 'with no local reading it falls back to the free stream');
 });
 
 test('a creak is a real decaying transient, not a click', async () => {

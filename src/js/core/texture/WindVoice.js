@@ -28,8 +28,12 @@
 //③ CONTACT, NOT FLOW. Broad leaves do not whistle — they flutter and SLAP EACH OTHER. That
 //   is an impulsive process, and it does not live in the spectrum at all; it lives in the
 //   envelope's SKEW (long quiet stretches with events on top) and in the MODULATION RATE
-//   (tens of Hz, not tenths). `rustle` is how much of the energy is that rather than flow,
+//   (tens of Hz, not tenths). `contact` is how much of the energy is that rather than flow,
 //   and it is the pine/oak distinction as much as `dMm` is.
+//
+//   ⚠ `contact` IS A SEPARATE AXIS FROM `rustle`, and conflating them was a real bug — a
+//   surface can be all broadband and still have nothing that hits anything (rock, soil, a
+//   trunk, the wind over your own head). See the note in `retune`.
 //
 //④ SPEED. Aeolian radiation is a DIPOLE: acoustic power goes as U⁶, so pressure goes as U³.
 //   That is steep, and it is not a tuning choice — it is why wind noise does not fade up
@@ -66,7 +70,31 @@ Echo.core.texture = Echo.core.texture || {};
   //is to say it makes no tone at all and everything audible is the broadband floor rolling
   //off from very low down. Which is exactly what wind on your ears IS: a low, buffeting roar
   //with no pitch. The steep negative tilt is what keeps it out of the way of the world.
-  W.EAR = { dMm: 180.0, spreadOct: 3.0, rustle: 1.00, tilt: -6.0, level0: 1.00, speedExp: 2.5 };
+  //⚠ `contact: 0.08`, and it is the whole difference between a roar and a drip. `rustle: 1`
+  //is right for the SPECTRUM — a head makes no tone, only floor — but it used to set the
+  //STATISTICS too, which gave the one voice that plays everywhere the envelope of an oak in
+  //a gale: skew 1.8, bands half-decorrelated, and (because this row has no `contactHz`) all
+  //of its rhythm in a defaulted 25 Hz leaf-slap lobe. Worse, the 0.8 Hz buffeting its own
+  //comment promises was weighted by `1 - rustle`, i.e. by ZERO. It could not breathe; it
+  //could only chatter. See the split in `retune` below.
+  //THE SHARE OF σ_u THAT LIVES ABOVE `modRates[0]`. See the long note in `retune` — this is
+  //what stops the modulation axis claiming the gust's amplitude as well as its own. From the
+  //von Kármán spectrum with a 0.1 Hz gust peak: 24% of the variance above 0.5 Hz, so 0.49 of
+  //the σ. Ranges 0.40 (a calm, large-scale day) to 0.73 (a peak up at 0.4 Hz); one number
+  //because the field does not publish its gust peak, and the error is well inside the ±3 dB
+  //this is heard at.
+  W.IN_BAND = 0.49;
+
+  //⚠ `tilt: -3`, NOT −6, AND THE REASON IS THE CARRIER, NOT THE STATISTICS. At −6 dB/octave
+  //**95% of this voice's energy landed below 300 Hz** — in ERB bands that are only 30–60 Hz
+  //wide. A 30 Hz-wide band of noise has an amplitude that flutters at about 30 Hz whatever
+  //you multiply it by, so the ear voice arrived pre-loaded with a low irregular clicking that
+  //NO envelope statistic could remove: it was the filterbank's own output, not the model's.
+  //Energy-weighted carrier flutter is 35 Hz at −6 and 71 Hz at −3, which is up out of the
+  //band where it reads as separate events. At −3 it is still 72% below 300 Hz, so it is still
+  //the low roar this row is for, and still out of the way of the world.
+  W.EAR = { dMm: 180.0, spreadOct: 3.0, rustle: 1.00, contact: 0.08, tilt: -3.0,
+            level0: 1.00, speedExp: 2.5, contactHz: 12 };
 
   //--- the spectrum ---------------------------------------------------------------------
 
@@ -96,8 +124,8 @@ Echo.core.texture = Echo.core.texture || {};
 
   //--- the descriptor -------------------------------------------------------------------
 
-  //Build a descriptor. `row` is a wind block ({dMm, spreadOct, rustle, tilt, level0,
-  //speedExp}) — a surface type's, from Echo.core.medium.windFor(), or W.EAR.
+  //Build a descriptor. `row` is a wind block ({dMm, spreadOct, rustle, contact, tilt, level0,
+  //speedExp, contactHz}) — a surface type's, from Echo.core.medium.windFor(), or W.EAR.
   //
   //opts:
   //  speedMs     local wind speed at the emitter, m/s. THE input.
@@ -148,6 +176,25 @@ Echo.core.texture = Echo.core.texture || {};
     var rates = desc.modRates, nm = rates.length;
     var rustle = row.rustle, tonal = 1 - rustle;
 
+    //⚠⚠ `rustle` WAS ONE KNOB DOING TWO UNRELATED JOBS, and the second one was wrong for
+    //every mineral surface in the table and for the ear.
+    //
+    //  · SPECTRUM: how much broadband floor there is against the tonal Strouhal peak.
+    //  · STATISTICS: how IMPULSIVE the envelope is — skew, kurtosis, band decorrelation, and
+    //    where the modulation energy sits in rate.
+    //
+    //Those are independent. Bare rock, soil, a tree trunk and your own head all have no tone
+    //at all (spectral rustle 1.0 is correct) and nothing whatever that slaps anything (their
+    //contact statistics should be near zero). Tying them together meant the QUIETEST, most
+    //featureless rows in the table rendered as the most impulsive voices in the world: an
+    //open field with no trees in it dripped.
+    //
+    //`contact` says the second thing. It defaults to `rustle` so every hand-written row and
+    //every older world keeps exactly the sound it had.
+    var contact = row.contact == null ? rustle : row.contact;
+    if(contact < 0) contact = 0; else if(contact > 1) contact = 1;
+    var flow = 1 - contact;
+
     var fc = W.strouhalHz(row.dMm, U);
     var fLo = fc / 8;                         //no mechanism below the shedding band
 
@@ -180,21 +227,45 @@ Echo.core.texture = Echo.core.texture || {};
     //Depth of the breathing. Turbulence intensity is σ_u/U by definition, and pressure goes
     //as U^speedExp, so the pressure's relative spread is speedExp·I to first order. The
     //compressed domain then flattens it by the same factor it flattens everything:
-    //d(A^C)/A^C = C·dA/A. Hence C·speedExp·I — about 0.21 for a pine in open-field
-    //turbulence, which is a voice that swells noticeably without pumping.
-    var rel = C * row.speedExp * I;
+    //d(A^C)/A^C = C·dA/A. Hence C·speedExp·I.
+    //
+    //⚠⚠ …TIMES THE FRACTION OF σ_u THAT ACTUALLY LIVES IN THIS BAND, AND LEAVING THAT OUT
+    //MADE THE WORLD SOUND LIKE RUNNING WATER. `I` is the total velocity fluctuation over ALL
+    //scales, and a boundary layer keeps almost all of that at the GUST scale — tenths of a Hz,
+    //below `modRates[0]`. This axis only spans 0.5–64 Hz. So `rel` was handing the fast axis
+    //the whole of σ_u, and the note thirty lines down says the slow part is carried separately
+    //by the caller re-tuning `mean` per block: **it was counted twice, and sized wrong.**
+    //
+    //Heard, that is the difference between a wind and a stream. A wind HEAVES — its loudness
+    //moves mostly below 1.5 Hz. A brook FLICKERS, in the 2–20 Hz roughness band. Measured on
+    //eight grass ground sectors under a real gust, the ratio of flicker to heave was 1.29 — it
+    //flickered more than it breathed — and it is 0.67 with this factor in.
+    //
+    //The factor is the von Kármán longitudinal spectrum, S(f) ∝ (1 + (f/f0)²)^(−5/6), which
+    //puts 24% of the VARIANCE above 0.5 Hz for a gust peak at 0.1 Hz — a σ ratio of 0.49.
+    //⚠ It is a σ (amplitude) ratio, so it is the SQUARE ROOT of the variance fraction.
+    //
+    //⚠⚠ AND IT APPLIES TO THE FLOW HALF ONLY. Applying it to the whole of `rel` is physically
+    //wrong and audibly wrong: a leaf slapping another leaf is not the velocity spectrum, it is
+    //an impulsive contact process whose depth belongs to the canopy, not to how much of σ_u
+    //sits below 0.5 Hz. Correcting both halves flattened every tree — it dropped the analysed
+    //pine/oak skew margin from 1.65 to 0.36 and took the canopy rows below the peakiness floor
+    //their own test sets. Weighting by `flow`/`contact` is the same split the modulation lobes
+    //already use, and it lands where it should: rock ×0.49, the ear ×0.53, grass ×0.72, an oak
+    //×0.92 — the mineral rows and the ear corrected hard, the canopy left alone.
+    var rel = C * row.speedExp * I * (flow * W.IN_BAND + contact);
     if(rel > 0.9) rel = 0.9;                  //past this the envelope spends real time clamped at 0
 
     //③ contact shows up as SKEW, not as spectrum: a positively skewed envelope is long quiet
     //stretches with events on top, which is what a rustle IS. echo's own generator note puts
     //it exactly right — a symmetric envelope is the difference between rain and hiss.
-    var sk = 1.8 * rustle;
-    var ku = 3 + 3 * rustle;
+    var sk = 1.8 * contact;
+    var ku = 3 + 3 * contact;
 
     //Gusts raise every band together (large-scale structure belongs to the boundary layer,
     //not to what is standing in it); individual leaf slaps do not. So common-mode falls as
     //contact rises.
-    var rho = 0.85 - 0.4 * rustle;
+    var rho = 0.85 - 0.4 * contact;
 
     for(i = 0; i < nb; i++){
       desc.std[i] = desc.mean[i] * rel;
@@ -235,7 +306,11 @@ Echo.core.texture = Echo.core.texture || {};
         var r = rates[m];
         var lf = Math.log(r / fn) / Math.LN2 / 1.6;
         var lc = Math.log(r / cHz) / Math.LN2 / 1.4;
-        mv = tonal * Math.exp(-0.5 * lf * lf) + rustle * Math.exp(-0.5 * lc * lc);
+        //⚠ WEIGHTED BY `flow`/`contact`, NOT by `tonal`/`rustle`. The flow lobe is the source
+        //breathing at its own rate; whether the source also makes a TONE has nothing to do
+        //with it. Under the old weighting any row with rustle 1.0 lost its flow lobe
+        //entirely — which is how the ear ended up with no 0.8 Hz buffeting in it at all.
+        mv = flow * Math.exp(-0.5 * lf * lf) + contact * Math.exp(-0.5 * lc * lc);
         out[m] = mv;
         rowSum += mv * mv;
       }

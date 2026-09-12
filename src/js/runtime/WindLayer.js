@@ -62,8 +62,8 @@ Echo.runtime = Echo.runtime || {};
     this._freeU = 0;
     this.entries = {};                 //key -> { entry, desc, row, src }
     this.enabled = true;
-    this._earEntry = null;
-    this._earDesc = null;
+    //TWO of them, left and right. See setEar.
+    this._ears = null;                 //[{ entry, desc, side }] or null
     this._n = 0;
   }
 
@@ -149,12 +149,30 @@ Echo.runtime = Echo.runtime || {};
   //`facing` is the listener's forward vector; `dirDeg` the bearing the wind comes FROM. Wind
   //across the ears is louder than wind at the back of the head, and turning your head changes
   //it — which is a thing a player will do on purpose once they notice it works.
-  WindLayer.prototype.setEar = function(state, facing){
+  //THE WIND ON YOUR OWN HEAD. Head-locked, dry, no distance attenuation — it is the one voice
+  //that plays wherever you are, so in open ground it IS the mix.
+  //
+  //`localSpeed` is the LOCAL, GUSTING wind at the listener; `state` is the free stream.
+  //
+  //⚠⚠ PASSING ONLY `state` MADE IT A STEADY ROAR, AND THAT WAS THE WHOLE COMPLAINT. `state()`
+  //is the synoptic + diurnal MEAN: measured over 60 s at one point it moves from 3.2793 to
+  //3.2877 m/s — a range of 0.26%. It is flat by construction. Meanwhile `windAt(x, z, t)` at
+  //the same point has sd 21.6% and swings 1.36 → 4.02 m/s, with its energy at 0.05–0.5 Hz —
+  //a real, slow, heaving gust. The world voices were already driven from it (`local()` in
+  //wind-voices); the ear alone was not, so the loudest thing in an open field was the only
+  //thing that never breathed. With the local speed in, `amp ∝ U^2.5` turns a 21.6% wind swing
+  //into about ±4.7 dB of level, breathing under half a Hz. That is what "the wind blows in
+  //bursts" asks for, and it comes out of the field that already existed.
+  //
+  //⚠ It is compounded by `_level`'s compression, which divides by the FREE stream — so keeping
+  //`setState` on the free stream and driving `speedMs` from the local wind is what lets the
+  //gust through. Feeding the local speed to both would divide it straight back out.
+  WindLayer.prototype.setEar = function(state, facing, localSpeed){
     if(!this.adapter || !state) return this;
     var W = Echo.core.texture;
     if(!W || !W.descriptor) return this;
-    var U = state.speedMs > 0 ? state.speedMs : 0;
-    this.setState(state);
+    this.setState(state);                       //free stream, for the compression
+    var U = localSpeed > 0 ? localSpeed : (state.speedMs > 0 ? state.speedMs : 0);
 
     //Angle between where the head points and where the wind is going. `dirDeg` is the bearing
     //it comes FROM, so the direction it travels is +180°, and north is -z in this repo.
@@ -162,32 +180,60 @@ Echo.runtime = Echo.runtime || {};
     var wx = Math.sin(toRad), wz = -Math.cos(toRad);
     var fx = facing ? facing.x : 0, fz = facing ? facing.z : -1;
     var fl = Math.sqrt(fx * fx + fz * fz) || 1;
-    var dot = (wx * fx + wz * fz) / fl;           //+1 = wind at your back, -1 = in your face
+    fx /= fl; fz /= fl;
+    var dot = wx * fx + wz * fz;                //+1 = wind at your back, -1 = in your face
     //Broadside is the loud case: a flow ACROSS the pinna separates and roars, where a flow
     //straight at you or straight past the back of your head does so less. |dot| = 1 at both
     //ends, 0 broadside — so the loud case is the small |dot|.
     var across = 1 - Math.abs(dot);
     var shape = 0.55 + 0.45 * across;
 
-    if(!this._earDesc){
-      this._earDesc = W.descriptor(W.EAR, { speedMs: U, turbulence: state.turbulenceIntensity,
-                                            fluctHz: 0.8, nBands: 16,
-                                            gain: this._level({ gain: shape }, W.EAR) });
-      this._earEntry = {
-        id: 'wind:ear', kind: 'listener', assetId: null, loop: true, volume: 1,
-        //⚠ DRY. A head-locked source must not go through the room's reverb: the sound is
-        //being made at the microphone, so a cave's tail on it would be a cave with the wind
-        //inside your skull. ListenerAttachedEmitter sets FLAG_DRY for exactly this.
-        dry: true,
-        position: { x: 0, y: 0, z: 0 },
-        textureDesc: this._earDesc
-      };
-      this.adapter.extraEmitters.push(this._earEntry);
+    //⚠⚠ AND IT IS TWO VOICES, BECAUSE ONE HEAD-LOCKED MONO VOICE AT THE TOP OF THE MIX MAKES
+    //THE WHOLE WORLD SOUND MONO. This row is dry, unattenuated and the loudest in the table, so
+    //everything that CAN pan is sitting underneath something that cannot: turning your head
+    //changed a level by up to 5 dB and moved nothing. Wind on a real head is strongly binaural
+    //— the windward ear roars and the lee ear is shadowed — so the fix is the physical one.
+    //
+    //`side` is the wind's LEFT/RIGHT component in head frame. With -Z forward, right is
+    //(-fz, fx); wind travelling toward your right arrives on your LEFT, so +side = left ear
+    //windward. ±0.35 is about 6 dB between ears at full broadside.
+    var rx = -fz, rz = fx;
+    var side = wx * rx + wz * rz;
+    var K = 0.35;
+    //Offsets are listener-LOCAL, and ListenerAttachedEmitter forces refDistance for gain — so
+    //the offset only chooses where it pans, never how loud it is. Roughly ear spacing.
+    var EARS = [{ id: 'wind:ear:l', off: -0.09, w: 1 + K * side },
+                { id: 'wind:ear:r', off:  0.09, w: 1 - K * side }];
+
+    if(!this._ears){
+      this._ears = [];
+      for(var i = 0; i < EARS.length; i++){
+        //A SEPARATE DESCRIPTOR PER EAR, so each gets its own Generator and its own noise
+        //realisation. Two copies of one descriptor would render identically and sum to dead
+        //centre — decorrelation is what makes it wide rather than merely unequal.
+        var d = W.descriptor(W.EAR, { speedMs: U, turbulence: state.turbulenceIntensity,
+                                      fluctHz: 0.8, nBands: 16,
+                                      gain: this._level({ gain: shape * EARS[i].w }, W.EAR) });
+        var entry = {
+          id: EARS[i].id, kind: 'listener', assetId: null, loop: true, volume: 1,
+          //⚠ DRY. A head-locked source must not go through the room's reverb: the sound is
+          //being made at the microphone, so a cave's tail on it would be a cave with the wind
+          //inside your skull. ListenerAttachedEmitter sets FLAG_DRY for exactly this.
+          dry: true,
+          position: { x: 0, y: 0, z: 0 },
+          offset: { x: EARS[i].off, y: 0, z: 0 },
+          textureDesc: d
+        };
+        this._ears.push({ entry: entry, desc: d });
+        this.adapter.extraEmitters.push(entry);
+      }
     } else {
-      W.retune(this._earDesc, W.EAR, {
-        speedMs: U, turbulence: state.turbulenceIntensity, fluctHz: 0.8,
-        gain: this._level({ gain: shape }, W.EAR)
-      });
+      for(var j = 0; j < this._ears.length && j < EARS.length; j++){
+        W.retune(this._ears[j].desc, W.EAR, {
+          speedMs: U, turbulence: state.turbulenceIntensity, fluctHz: 0.8,
+          gain: this._level({ gain: shape * EARS[j].w }, W.EAR)
+        });
+      }
     }
     return this;
   };
@@ -237,6 +283,11 @@ Echo.runtime = Echo.runtime || {};
       if(!this.entries.hasOwnProperty(k)) continue;
       var s = this.entries[k].src;
       if(!(s.creak > 0)) continue;
+      //⚠ CAPTURE BEFORE CONSUMING. `s.creak` is the event's STRENGTH and it is read again below
+      //to set the volume; zeroing it first made that read a constant 0, so `0.5 + 0.5 * creak`
+      //was permanently 0.5 and a gale creaked exactly as loud as a breeze. The one line that
+      //makes the strength authorable at all was the line that threw it away.
+      var strength = s.creak > 1 ? 1 : s.creak;
       s.creak = 0;                                //consume it: one event, one sound
       var set = this._creakBuffers(ctx, s.heightM);
       if(!set || !set.length) continue;
@@ -246,7 +297,7 @@ Echo.runtime = Echo.runtime || {};
         kind: 'point', assetId: null, loop: false,
         //Loud relative to the beds, because a creak is a near, structural sound and the whole
         //reason to have one is that it cuts through the wind rather than sitting inside it.
-        volume: 0.9 * this.gain * (0.5 + 0.5 * s.creak),
+        volume: 0.9 * this.gain * (0.5 + 0.5 * strength),
         refDistance: REF_DIST_M, maxDistance: MAX_DIST_M,
         position: { x: s.x, y: s.y + s.heightM * 0.5, z: s.z },
         buffer: buf
@@ -291,10 +342,12 @@ Echo.runtime = Echo.runtime || {};
     }
     this._creaks = [];
     this.entries = {};
-    if(this._earEntry){
-      at = arr.indexOf(this._earEntry);
-      if(at >= 0) arr.splice(at, 1);
-      this._earEntry = null; this._earDesc = null;
+    if(this._ears){
+      for(var ei = 0; ei < this._ears.length; ei++){
+        at = arr.indexOf(this._ears[ei].entry);
+        if(at >= 0) arr.splice(at, 1);
+      }
+      this._ears = null;
     }
     return this;
   };
@@ -310,7 +363,8 @@ Echo.runtime = Echo.runtime || {};
                  speedMs: +s.speedMs.toFixed(2), bands: s.nBands, stands_for: s.count });
     }
     out.sort(function(a, b){ return b.gain - a.gain; });
-    return { voices: out.length + (this._earEntry ? 1 : 0), ear: !!this._earEntry, sources: out };
+    var nEar = this._ears ? this._ears.length : 0;
+    return { voices: out.length + nEar, ear: nEar, sources: out };
   };
 
   Echo.runtime.WindLayer = WindLayer;

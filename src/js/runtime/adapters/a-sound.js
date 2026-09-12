@@ -213,7 +213,15 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         var st = api.getWind();
         //⚠ null is UNKNOWN, not calm — a-land builds its field lazily. Leaving the ear voice
         //unbuilt is right; building it at zero would be a silent voice holding a slot.
-        if(st) this.wind.setEar(st, this.adapter.listenerFwd);
+        //
+        //⚠⚠ AND THE LOCAL WIND TOO, WHICH IS THE ONLY ONE THAT GUSTS. `getWind()` is the free
+        //stream — the synoptic + diurnal mean, which moves by fractions of a percent over a
+        //minute — while `getWindAt()` is the advected field at this point, sd ~22% with its
+        //energy under half a Hz. The ear needs BOTH: the local one to breathe on, the free one
+        //for the layer's level compression to divide by. Driving it from the mean alone is a
+        //steady roar, which is exactly what it sounded like.
+        var loc = typeof api.getWindAt === 'function' ? api.getWindAt(p.x, p.z) : null;
+        if(st) this.wind.setEar(st, this.adapter.listenerFwd, loc && loc.speed >= 0 ? loc.speed : null);
       }
       this.wind.tick(dtMs);
       //The creak needs the audio clock (to know when a one-shot has finished) and the context

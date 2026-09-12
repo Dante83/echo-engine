@@ -4,7 +4,7 @@
   "private": true,
   "description": "Headless test harness for echo-engine: pure-Node thread-spine tests + OfflineAudioContext DSP tests (node-web-audio-api).",
   "scripts": {
-    "test": "node node/thread.test.js && node node/thread2.test.js && node node/skeletons.test.js && node node/runtime.test.js && node node/probe-field.test.js && node node/los.test.js && node node/playlist.test.js && node node/dsp.test.js"
+    "test": "node node/thread.test.js && node node/thread2.test.js && node node/skeletons.test.js && node node/runtime.test.js && node node/probe-field.test.js && node node/los.test.js && node node/playlist.test.js && node node/dsp.test.js && node node/texture-stats.test.js && node node/wind-layer.test.js"
   },
   "devDependencies": {
     "node-web-audio-api": "^1.0.4"
