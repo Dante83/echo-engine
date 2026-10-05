@@ -208,6 +208,18 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       var api = this._terrainApi();
       if(!api || typeof api.getWindSourcesAt !== 'function') return;
       var p = this.adapter.listenerPos;
+      //A world's own tuned recipes (its wind-recipes.json), merged over echo's defaults ONCE,
+      //when a-land has them. The layer re-resolves recipes on every setSources/setEar, so the
+      //very next call already plays the world's versions.
+      var WRc = Echo.core.texture && Echo.core.texture.WindRecipe;
+      if(WRc && typeof api.getWindRecipes === 'function'){
+        var wr = api.getWindRecipes();
+        if(wr && wr !== this._windRecipesSeen){ this._windRecipesSeen = wr; WRc.merge(wr); }
+      }
+      //How enclosed the head is, from the baked probes the adapter already sampled this frame.
+      //No probe field → 0: open air, which is the right default for a world never baked.
+      var pr = this.adapter.probeField ? this.adapter._probeSample : null;
+      this.wind.setShelter(pr && pr.occMid > 0 ? pr.occMid : 0);
       this.wind.setSources(api.getWindSourcesAt(p.x, p.z));
       if(typeof api.getWind === 'function'){
         var st = api.getWind();

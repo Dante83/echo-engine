@@ -1,29 +1,26 @@
 //runtime/WindLayer — turns a list of wind sources into a set of living, retuned voices.
 //
 //The third of three halves. a-land decides WHAT is blowing where (its instancer and its splat
-//know that, and nothing here does); core/texture/WindVoice decides what a given surface in a
+//know that, and nothing here does); core/texture/WindRecipe decides what a given surface in a
 //given wind SOUNDS like; this file keeps a voice alive for each source, moves it, and rewrites
-//its descriptor as the wind changes.
+//its drivers as the wind changes.
 //
-//WHY IT CAN RETUNE AT ALL. TextureStats' generator re-reads `desc.mean/std/skew/mod/corr` on
-//every block and its filters keep their state across blocks, so writing into the descriptor
-//an already-spawned voice is holding changes that voice, seamlessly, with no re-spawn. That
-//is the whole mechanism: a gust is not a new sound, it is the same sound with different
-//statistics, which is also what a gust physically is.
+//HOW IT RETUNES. Each voice holds a `{kind:'recipe', recipe, drivers}` descriptor BY REFERENCE.
+//SourceVoice re-reads `drivers` at control rate and glides the graph there, so writing a new
+//local wind speed into it is the whole of a gust. Recipes come from WindRecipe.bundle, which
+//the bench (webland/wind-breaker) exports — tune by ear there, nothing here changes.
 //
 //THE SPLIT BETWEEN SLOW AND FAST, which is the one thing to get right here:
 //
-//  slower than ~1 Hz — gusts, the sun going down, walking into a hollow — is carried by
-//     RETUNING, here, once per block (~5 Hz). Anything faster aliases at that rate.
-//  faster than ~1 Hz — the plant's own ring, leaves slapping — is carried INSIDE the
-//     descriptor, on WindVoice's modulation-rate axis, and never touched per block.
+//  slower than ~1 Hz — gusts, the sun going down, walking into a hollow — is carried by the
+//     drivers, here, once per tick, from the LOCAL wind at each emitter.
+//  faster than ~1 Hz — flutter, leaves slapping — runs at audio rate inside the recipe graph
+//     and is never touched per tick.
 //
 //⚠ RATES ARE REAL SECONDS, NEVER WORLD SECONDS. a-land's wind clock can run at 8× so the day
 //passes quickly, and its own field makes exactly this split: `state(t)` follows the calendar
 //(a breeze that builds through the afternoon), the advection follows real time (5 m/s is 5 m/s
-//whatever the calendar is doing). Sound is advection's side of that line. An 8× calendar must
-//not make an 8× flutter — the world would look like a gale while every consumer was still
-//being told 5 m/s, which is exactly the bug WIND.md records for the visual side.
+//whatever the calendar is doing). Sound is advection's side of that line.
 
 Echo.runtime = Echo.runtime || {};
 
@@ -38,62 +35,63 @@ Echo.runtime = Echo.runtime || {};
   function WindLayer(opts){
     opts = opts || {};
     this.adapter = opts.adapter || null;
-    //ONE master gain for "how loud is wind in this world". The layer normalises its own
-    //balance (see core/wind-voices), so this is the only number a world should ever need to
-    //touch — and it is deliberately the only one, or every world ends up re-tuning the model.
+    //ONE master gain for "how loud is wind in this world". The recipes carry their own
+    //balance, so this is the only number a world should ever need to touch.
     this.gain = opts.gain == null ? 0.6 : opts.gain;
-
-    //⚠ THE PHYSICS HAS FIFTY DECIBELS OF RANGE AND A LISTENER DOES NOT.
-    //Measured through the real graph: the same pine voice renders at rms 6.3e-3 in a 3 m/s
-    //breeze and 1.90 in an 18 m/s gale — 300×, or about 50 dB. That is not an error; it is
-    //what pressure ∝ U³ means over a six-fold speed range, and it is why standing outside in
-    //a gale is a different experience from standing outside. But it clips at the top and is
-    //inaudible at the bottom, and no master gain fixes both ends at once.
-    //
-    //So the GLOBAL level is compressed and the LOCAL differences are not. Each source's gain
-    //is divided by what the FREE-STREAM wind would give it and multiplied by `dynamics`
-    //instead — so a hollow is still quieter than a ridge by the full physical amount, the
-    //upwind treeline still leads the downwind one by the full amount, and the spectrum still
-    //slides up with the wind exactly as it should. Only "how loud is weather in total" is
-    //tamed, from U³ to U¹: about 15 dB across the same range, which is expressive and safe.
-    //
-    //Set `dynamics: 3` to hear the raw physics. It is worth doing once.
-    this.dynamics = opts.dynamics == null ? 1.0 : opts.dynamics;
+    //⚠ THE PHYSICS HAS FIFTY DECIBELS OF RANGE AND A LISTENER DOES NOT. That compression now
+    //lives in WindRecipe (`bundle.compress`), because the bench must hear exactly what the game
+    //plays and the bench has no WindLayer. This layer only has to keep `Ufree` — the free
+    //stream — separate from each source's LOCAL speed, so a hollow stays quieter than a ridge
+    //by the full physical amount while "how loud is weather" is tamed.
     this._freeU = 0;
-    this.entries = {};                 //key -> { entry, desc, row, src }
+    this.entries = {};                 //key -> { entry, desc, src }
     this.enabled = true;
     //TWO of them, left and right. See setEar.
-    this._ears = null;                 //[{ entry, desc, side }] or null
+    this._ears = null;                 //[{ entry, desc }] or null
     this._n = 0;
   }
 
-  //The free-stream wind, for the compression above. Told rather than derived: a source's own
-  //`speedMs` is its LOCAL wind, and dividing by that would flatten exactly the differences the
-  //layer exists to carry.
+  function WR(){ return Echo.core.texture && Echo.core.texture.WindRecipe; }
+
+  //The free-stream wind. Told rather than derived: a source's own `speedMs` is its LOCAL wind,
+  //and compressing against that would flatten exactly the differences the layer exists to carry.
   WindLayer.prototype.setState = function(state){
     this._freeU = (state && state.speedMs > 0) ? state.speedMs : 0;
     return this;
   };
 
-  //What a source's gain becomes once the global level is compressed. Returns the caller's gain
-  //unchanged when there is no free-stream reading yet — an unknown is not a reason to attenuate.
-  WindLayer.prototype._level = function(s, row){
-    var W = Echo.core.texture;
-    var g = s.gain * this.gain;
-    if(!(this._freeU > 0) || !W || !W.REF_SPEED_MS) return g;
-    var u = this._freeU / W.REF_SPEED_MS;
-    if(!(u > 0)) return g;
-    //÷ what the free stream would give this row, × what `dynamics` says it should.
-    return g * Math.pow(u, this.dynamics - row.speedExp);
+  //HOW ENCLOSED THE LISTENER IS, 0..1 — from the baked acoustic probes (occMid at the head).
+  //The ear voices are DRY on purpose (the sound is made at the microphone, so it must not
+  //take a room's reverb), which also meant they never heard the room at all: standing in a
+  //cave or a stone hut, the wind on your head roared exactly as in an open field. Air in an
+  //enclosure is calm, so the ear's wind SPEED drops — which darkens it as well as quietening
+  //it, because every recipe's pitch follows the speed — and its level eases off on top.
+  WindLayer.prototype.setShelter = function(enclosure){
+    var e = +enclosure;
+    this._shelter = (e === e && e > 0) ? (e > 1 ? 1 : e) : 0;
+    return this;
   };
 
-  //Replace the source set. Diffed by KEY: a source that is still there keeps its voice and its
-  //filter state, one that has gone is removed, a new one is spawned. Re-keying is what makes a
-  //texture click, so a-land guarantees these keys are stable and this file relies on it.
+  //Write a source's current wind into its descriptor's drivers. In place: the running voice
+  //holds this very object.
+  //`Umean` is the source's local MEAN (shelter, no gust) when a-land sends one; without it the
+  //whole local deviation counts as gust (see WindRecipe.ampOf).
+  WindLayer.prototype._drive = function(drv, U, gain, Umean){
+    var R = WR(), num = R ? R.num : function(v, d){ v = +v; return v === v ? v : d; };
+    drv.U = Math.max(0, num(U, 0));
+    drv.Ufree = this._freeU > 0 ? this._freeU : drv.U;
+    drv.Umean = num(Umean, 0) > 0 ? num(Umean, 0) : drv.Ufree;
+    drv.gain = Math.max(0, num(gain, 0)) * this.gain;
+    return drv;
+  };
+
+  //Replace the source set. Diffed by KEY: a source that is still there keeps its voice, one
+  //that has gone is removed, a new one is spawned. Re-keying is what makes a voice click, so
+  //a-land guarantees these keys are stable and this file relies on it.
   WindLayer.prototype.setSources = function(sources){
     if(!this.adapter) return this;
-    var W = Echo.core.texture, MED = Echo.core.medium;
-    if(!W || !W.descriptor || !MED || !MED.windFor) return this;
+    var R = WR();
+    if(!R) return this;
     var seen = Object.create(null), i, s, k, rec;
 
     for(i = 0; i < sources.length; i++){
@@ -101,31 +99,31 @@ Echo.runtime = Echo.runtime || {};
       k = s.key;
       seen[k] = true;
       rec = this.entries[k];
+      var recipe = R.recipeFor(s.cls);
       if(rec){
-        //Still here — move it and let tick() retune it. Position is shared BY REFERENCE with
+        //Still here — move it and let tick() re-drive it. Position is shared BY REFERENCE with
         //the live emitter (Emitter.fromEntry keeps an {x,y,z} object rather than copying it),
         //so writing here is what pans the voice.
         rec.entry.position.x = s.x; rec.entry.position.y = s.y; rec.entry.position.z = s.z;
         rec.src = s;
+        //A re-installed bundle (the bench, a world override) lands on the next control tick.
+        rec.desc.recipe = recipe;
         continue;
       }
-      var row = MED.windFor(s.cls);
-      var desc = W.descriptor(row, {
-        speedMs: s.speedMs, turbulence: s.turbulence, fluctHz: s.fluctHz,
-        nBands: s.nBands, gain: this._level(s, row)
-      });
+      var desc = { kind: 'recipe', cls: s.cls, recipe: recipe,
+                   drivers: this._drive({}, s.speedMs, s.gain, s.speedMeanMs) };
       var entry = {
         id: 'wind:' + k,
         kind: 'point',
         assetId: null,                 //nothing to fetch: there is no recording
         loop: true,
-        volume: 1,                     //level lives in the descriptor — see tick()
+        volume: 1,                     //level lives in the drivers — see tick()
         refDistance: REF_DIST_M,
         maxDistance: MAX_DIST_M,
         position: { x: s.x, y: s.y, z: s.z },
         textureDesc: desc
       };
-      this.entries[k] = { entry: entry, desc: desc, row: row, src: s };
+      this.entries[k] = { entry: entry, desc: desc, src: s };
       this.adapter.extraEmitters.push(entry);
     }
 
@@ -141,37 +139,21 @@ Echo.runtime = Echo.runtime || {};
     return this;
   };
 
-  //THE EAR. Not a surface and not in the world: turbulence over your own head and collar,
-  //which is broadband, very low, and has no direction because it is happening TO you. It is
-  //also the single loudest cue that you are outside in wind at all, and it needs no world data
-  //— only the free-stream speed and which way you are facing.
-  //
-  //`facing` is the listener's forward vector; `dirDeg` the bearing the wind comes FROM. Wind
-  //across the ears is louder than wind at the back of the head, and turning your head changes
-  //it — which is a thing a player will do on purpose once they notice it works.
   //THE WIND ON YOUR OWN HEAD. Head-locked, dry, no distance attenuation — it is the one voice
   //that plays wherever you are, so in open ground it IS the mix.
   //
-  //`localSpeed` is the LOCAL, GUSTING wind at the listener; `state` is the free stream.
+  //`localSpeed` is the LOCAL, GUSTING wind at the listener (`windAt`); `state` is the free
+  //stream. ⚠ Passing only `state` makes a steady roar: the synoptic mean moves 0.26% over a
+  //minute while windAt at the same point has sd ~22% with its energy at 0.05–0.5 Hz. The
+  //gust is the local speed; the compression is against the free stream. Never feed the local
+  //speed to both, or it divides straight back out.
   //
-  //⚠⚠ PASSING ONLY `state` MADE IT A STEADY ROAR, AND THAT WAS THE WHOLE COMPLAINT. `state()`
-  //is the synoptic + diurnal MEAN: measured over 60 s at one point it moves from 3.2793 to
-  //3.2877 m/s — a range of 0.26%. It is flat by construction. Meanwhile `windAt(x, z, t)` at
-  //the same point has sd 21.6% and swings 1.36 → 4.02 m/s, with its energy at 0.05–0.5 Hz —
-  //a real, slow, heaving gust. The world voices were already driven from it (`local()` in
-  //wind-voices); the ear alone was not, so the loudest thing in an open field was the only
-  //thing that never breathed. With the local speed in, `amp ∝ U^2.5` turns a 21.6% wind swing
-  //into about ±4.7 dB of level, breathing under half a Hz. That is what "the wind blows in
-  //bursts" asks for, and it comes out of the field that already existed.
-  //
-  //⚠ It is compounded by `_level`'s compression, which divides by the FREE stream — so keeping
-  //`setState` on the free stream and driving `speedMs` from the local wind is what lets the
-  //gust through. Feeding the local speed to both would divide it straight back out.
+  //`facing` is the listener's forward vector; `dirDeg` the bearing the wind comes FROM.
   WindLayer.prototype.setEar = function(state, facing, localSpeed){
     if(!this.adapter || !state) return this;
-    var W = Echo.core.texture;
-    if(!W || !W.descriptor) return this;
-    this.setState(state);                       //free stream, for the compression
+    var R = WR();
+    if(!R) return this;
+    this.setState(state);
     var U = localSpeed > 0 ? localSpeed : (state.speedMs > 0 ? state.speedMs : 0);
 
     //Angle between where the head points and where the wind is going. `dirDeg` is the bearing
@@ -187,38 +169,33 @@ Echo.runtime = Echo.runtime || {};
     //ends, 0 broadside — so the loud case is the small |dot|.
     var across = 1 - Math.abs(dot);
     var shape = 0.55 + 0.45 * across;
+    //Indoors / in a cave: calmer air at the head, and a little quieter on top (setShelter).
+    var sh = this._shelter || 0;
+    U *= 1 - 0.85 * sh;
+    shape *= 1 - 0.5 * sh;
 
-    //⚠⚠ AND IT IS TWO VOICES, BECAUSE ONE HEAD-LOCKED MONO VOICE AT THE TOP OF THE MIX MAKES
-    //THE WHOLE WORLD SOUND MONO. This row is dry, unattenuated and the loudest in the table, so
-    //everything that CAN pan is sitting underneath something that cannot: turning your head
-    //changed a level by up to 5 dB and moved nothing. Wind on a real head is strongly binaural
-    //— the windward ear roars and the lee ear is shadowed — so the fix is the physical one.
-    //
-    //`side` is the wind's LEFT/RIGHT component in head frame. With -Z forward, right is
-    //(-fz, fx); wind travelling toward your right arrives on your LEFT, so +side = left ear
-    //windward. ±0.35 is about 6 dB between ears at full broadside.
+    //⚠⚠ TWO VOICES, because one head-locked mono voice at the top of the mix makes the whole
+    //world sound mono. The windward ear roars and the lee ear is shadowed. With -Z forward,
+    //right is (-fz, fx); wind travelling toward your right arrives on your LEFT, so +side =
+    //left ear windward. ±0.35 is about 6 dB between ears at full broadside.
     var rx = -fz, rz = fx;
     var side = wx * rx + wz * rz;
     var K = 0.35;
-    //Offsets are listener-LOCAL, and ListenerAttachedEmitter forces refDistance for gain — so
-    //the offset only chooses where it pans, never how loud it is. Roughly ear spacing.
     var EARS = [{ id: 'wind:ear:l', off: -0.09, w: 1 + K * side },
                 { id: 'wind:ear:r', off:  0.09, w: 1 - K * side }];
+    var recipe = R.recipeFor('ear');
 
     if(!this._ears){
       this._ears = [];
       for(var i = 0; i < EARS.length; i++){
-        //A SEPARATE DESCRIPTOR PER EAR, so each gets its own Generator and its own noise
-        //realisation. Two copies of one descriptor would render identically and sum to dead
-        //centre — decorrelation is what makes it wide rather than merely unequal.
-        var d = W.descriptor(W.EAR, { speedMs: U, turbulence: state.turbulenceIntensity,
-                                      fluctHz: 0.8, nBands: 16,
-                                      gain: this._level({ gain: shape * EARS[i].w }, W.EAR) });
+        //A SEPARATE VOICE PER EAR, each with its own random carrier offsets — decorrelation is
+        //what makes it wide rather than merely unequal.
+        var d = { kind: 'recipe', cls: 'ear', recipe: recipe,
+                  drivers: this._drive({}, U, shape * EARS[i].w) };
         var entry = {
           id: EARS[i].id, kind: 'listener', assetId: null, loop: true, volume: 1,
-          //⚠ DRY. A head-locked source must not go through the room's reverb: the sound is
-          //being made at the microphone, so a cave's tail on it would be a cave with the wind
-          //inside your skull. ListenerAttachedEmitter sets FLAG_DRY for exactly this.
+          //⚠ DRY. The sound is being made at the microphone, so a cave's tail on it would be a
+          //cave with the wind inside your skull. ListenerAttachedEmitter sets FLAG_DRY.
           dry: true,
           position: { x: 0, y: 0, z: 0 },
           offset: { x: EARS[i].off, y: 0, z: 0 },
@@ -229,10 +206,8 @@ Echo.runtime = Echo.runtime || {};
       }
     } else {
       for(var j = 0; j < this._ears.length && j < EARS.length; j++){
-        W.retune(this._ears[j].desc, W.EAR, {
-          speedMs: U, turbulence: state.turbulenceIntensity, fluctHz: 0.8,
-          gain: this._level({ gain: shape * EARS[j].w }, W.EAR)
-        });
+        this._ears[j].desc.recipe = recipe;
+        this._drive(this._ears[j].desc.drivers, U, shape * EARS[j].w);
       }
     }
     return this;
@@ -309,19 +284,14 @@ Echo.runtime = Echo.runtime || {};
     return this;
   };
 
-  //Per frame: rewrite every live descriptor from its source's current wind. Allocation-free —
-  //`retune` writes into the arrays the running generator is already reading.
+  //Per frame: re-drive every live voice from its source's current wind. Allocation-free —
+  //writes into the drivers object the running voice is already reading.
   WindLayer.prototype.tick = function(){
     if(!this.enabled) return this;
-    var W = Echo.core.texture;
-    if(!W || !W.retune) return this;
     for(var k in this.entries){
       if(!this.entries.hasOwnProperty(k)) continue;
       var rec = this.entries[k], s = rec.src;
-      W.retune(rec.desc, rec.row, {
-        speedMs: s.speedMs, turbulence: s.turbulence, fluctHz: s.fluctHz,
-        gain: this._level(s, rec.row)
-      });
+      this._drive(rec.desc.drivers, s.speedMs, s.gain, s.speedMeanMs);
     }
     return this;
   };
@@ -359,8 +329,10 @@ Echo.runtime = Echo.runtime || {};
     for(k in this.entries){
       if(!this.entries.hasOwnProperty(k)) continue;
       var s = this.entries[k].src;
-      out.push({ key: k, cls: s.cls, tier: s.tier, gain: +s.gain.toFixed(3),
-                 speedMs: +s.speedMs.toFixed(2), bands: s.nBands, stands_for: s.count });
+      var dv = this.entries[k].desc;
+      out.push({ key: k, cls: s.cls, recipe: dv.recipe && dv.recipe.id, tier: s.tier,
+                 gain: +(+s.gain || 0).toFixed(3), speedMs: +(+s.speedMs || 0).toFixed(2),
+                 stands_for: s.count });
     }
     out.sort(function(a, b){ return b.gain - a.gain; });
     var nEar = this._ears ? this._ears.length : 0;

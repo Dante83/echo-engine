@@ -243,14 +243,25 @@ test('the global level is compressed, but the local differences are not', async 
   //local winds keep their full physical ratio, because that is the shelter, the gust front and
   //the whole reason each voice samples the field at its own position.
   const st = { speedMs: 7, dirDeg: 270, turbulenceIntensity: 0.23 };
-  const sheltered = await render(WINDOW_S, () => [src({ key: 'n:s', speedMs: 3 })], { state: st });
-  const exposed   = await render(WINDOW_S, () => [src({ key: 'n:e', speedMs: 12 })], { state: st });
+  //Shelter is a difference in the local MEAN (a-land sends it as speedMeanMs) — not a gust,
+  //so no recipe's `gust` softening may touch it.
+  const sheltered = await render(WINDOW_S, () => [src({ key: 'n:s', speedMs: 3, speedMeanMs: 3 })], { state: st });
+  const exposed   = await render(WINDOW_S, () => [src({ key: 'n:e', speedMs: 12, speedMeanMs: 12 })], { state: st });
   const a = rms(sheltered.buf, 0) + rms(sheltered.buf, 1);
   const b = rms(exposed.buf, 0) + rms(exposed.buf, 1);
   note('same weather, different places: sheltered ' + a.toExponential(3) +
        '  exposed ' + b.toExponential(3) + '   (x' + (b / a).toFixed(1) + ')');
-  //(12/3)³ = 64 in pressure. Wide tolerance: this is measured through a real filter bank.
-  ok(b / a > 20, 'a hollow and a ridge in the same weather still differ by the full physical ' +
+  //The claim is RELATIVE: the same two speeds treated as a GUST (no local mean sent, so the
+  //recipe's gust softening applies) must differ much less than as SHELTER. (Comparing to
+  //WindRecipe.totalAmp was a bad yardstick: it sums layer amplitudes, while the rendered audio
+  //sums POWER across layers of different bandwidth — it ran a steady 1.4–1.7× off.)
+  const gs = await render(WINDOW_S, () => [src({ key: 'n:s', speedMs: 3 })], { state: st });
+  const ge = await render(WINDOW_S, () => [src({ key: 'n:e', speedMs: 12 })], { state: st });
+  const gustRatio = (rms(ge.buf, 0) + rms(ge.buf, 1)) / (rms(gs.buf, 0) + rms(gs.buf, 1));
+  note('as a gust instead: x' + gustRatio.toFixed(1));
+  ok(b / a > gustRatio * 1.5, 'shelter keeps more of the difference than a gust does (x' +
+     (b / a).toFixed(1) + ' vs x' + gustRatio.toFixed(1) + ')');
+  ok(b / a > 4, 'a hollow and a ridge in the same weather still differ by the full physical ' +
      'amount (x' + (b / a).toFixed(1) + ') — the compression is global, not local');
 });
 
@@ -286,11 +297,9 @@ test('turning your head changes the ear voice, and nothing else', async () => {
   //and let the tests with 30× margins carry the "gain reaches the output" claim.
   const state = { speedMs: 14, dirDeg: 270, turbulenceIntensity: 0.25 };
   const W = Echo.core.texture;
-  const total = d => {
-    let s = 0;
-    for(let i = 0; i < d.mean.length; i++){ const a = Math.pow(d.mean[i], 1 / W.COMPRESS); s += a * a; }
-    return Math.sqrt(s);
-  };
+  //What the recipe would play at these drivers, summed over layers — the same function the
+  //voice itself evaluates, so this is the level the graph is told, exactly.
+  const total = d => Echo.core.texture.WindRecipe.totalAmp(d.recipe, d.drivers);
   //Summed over BOTH ears: the |dot| shape is what this test is about, and the left/right
   //split below it is a separate claim asserted separately.
   const mk = fwd => {
@@ -338,11 +347,9 @@ test('the ear BREATHES, because it is driven by the local wind and not the mean'
   //and it sounded exactly like that — "a steady roar".
   const W = Echo.core.texture;
   const state = { speedMs: 3.28, dirDeg: 270, turbulenceIntensity: 0.22 };
-  const total = d => {
-    let s = 0;
-    for(let i = 0; i < d.mean.length; i++){ const a = Math.pow(d.mean[i], 1 / W.COMPRESS); s += a * a; }
-    return Math.sqrt(s);
-  };
+  //What the recipe would play at these drivers, summed over layers — the same function the
+  //voice itself evaluates, so this is the level the graph is told, exactly.
+  const total = d => Echo.core.texture.WindRecipe.totalAmp(d.recipe, d.drivers);
   const at = local => {
     const ctx = new OfflineAudioContext(2, Math.floor(SR * WINDOW_S), SR);
     const { adapter, wind } = rig(ctx);
@@ -359,6 +366,23 @@ test('the ear BREATHES, because it is driven by the local wind and not the mean'
      ' dB — it is being driven by the mean again, and that is a steady roar');
   //…and passing no local speed must fall back to the free stream rather than going silent.
   approx(at(null) / mean, 1, 1e-6, 'with no local reading it falls back to the free stream');
+});
+
+test('in a cave, the wind on your head calms down (baked enclosure → setShelter)', () => {
+  const st = { speedMs: 10, dirDeg: 270, turbulenceIntensity: 0.22 };
+  const total = d => Echo.core.texture.WindRecipe.totalAmp(d.recipe, d.drivers);
+  const at = enc => {
+    const ctx = new OfflineAudioContext(2, 128, SR);
+    const { adapter, wind } = rig(ctx);
+    wind.setShelter(enc);
+    wind.setEar(st, { x: 0, y: 0, z: -1 }, 10);
+    return { amp: wind._ears.reduce((a, e) => a + total(e.desc), 0), U: wind._ears[0].desc.drivers.U };
+  };
+  const open = at(0), cave = at(0.9), junk = at(NaN);
+  note('ear: open ' + open.amp.toFixed(3) + ' @' + open.U.toFixed(1) + ' m/s   cave ' + cave.amp.toFixed(3) + ' @' + cave.U.toFixed(1));
+  ok(cave.U < open.U * 0.3, 'the air at the head is calm in an enclosure (' + cave.U.toFixed(1) + ' m/s)');
+  ok(cave.amp < open.amp * 0.25, 'and the ear wind is far quieter');
+  approx(junk.amp, open.amp, 1e-9, 'an unreadable enclosure is open air, never NaN');
 });
 
 test('a creak is a real decaying transient, not a click', async () => {

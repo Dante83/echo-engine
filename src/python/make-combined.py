@@ -77,7 +77,10 @@ JS_FILES = [
     #Wind as statistics rather than as a recording: aeroacoustics -> a TextureStats
     #descriptor, retuned in place per block from a live wind field. AFTER TextureStats,
     #which owns COMPRESS, MOD_RATES and erbBands and which this reads rather than restates.
-    'core/texture/WindVoice.js',
+    'core/texture/WindRecipe.js',
+    'core/texture/RecipeVoice.js',
+    'core/texture/wind-recipes.js',
+    'core/texture/WindCreak.js',
 
     #Phase 4 — baked acoustics: the frozen contract + the consumption half
     #(a-faraway-land's SoundProbeBake produces the fields this side drinks).

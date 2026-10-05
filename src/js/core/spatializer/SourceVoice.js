@@ -180,6 +180,16 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       if(!TX.statsValid(desc)) return this;
       this._texture = _buildStatGraph(this, desc, opts);
       if(!this._texture) return this;
+    } else if(desc.kind === 'recipe'){
+      //A WIND RECIPE (core/texture/WindRecipe): a few filtered noises whose params the OWNER
+      //drives by writing `desc.drivers` — the same "mutate the descriptor, the voice follows"
+      //contract as 'stat', at a fraction of the cost (no per-block envelope curves).
+      if(!TX.RecipeVoice || !desc.recipe) return this;
+      this._texture = {
+        kind: 'recipe', desc: desc, nodes: [],
+        voice: new TX.RecipeVoice(this.ctx, desc.recipe, { destination: this.lpf }),
+        lastAt: -Infinity
+      };
     } else {
       return this;
     }
@@ -196,6 +206,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   //open a gap, short enough that a release() does not have half a second of already-scheduled
   //audio queued behind it.
   var TEXTURE_LOOKAHEAD = 0.35;
+  //How often a recipe voice re-reads its drivers. 25 Hz: well above the gust band it carries.
+  var RECIPE_CONTROL_SEC = 0.04;
 
   //A Hann window as a curve for setValueCurveAtTime. Every grain gets one, and it is what
   //makes the stitching inaudible: grains overlap by half their length, and two Hann windows
@@ -303,6 +315,17 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       return;
     }
 
+    if(X.kind === 'recipe'){
+      //Control rate only. Everything faster than a gust is already running at audio rate
+      //inside the graph, so there is nothing to schedule ahead and nothing to lose to a
+      //dropped frame.
+      if(now - X.lastAt < RECIPE_CONTROL_SEC) return;
+      X.lastAt = now;
+      if(X.desc.recipe !== X.voice.recipe) X.voice.setRecipe(X.desc.recipe);
+      X.voice.update(X.desc.drivers || {});
+      return;
+    }
+
     if(X.kind === 'stat'){
       if(X.nextAt < now) X.nextAt = now + 0.01;
       var guard2 = 0;
@@ -328,6 +351,11 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     var X = this._texture;
     if(!X) return;
     var i;
+    if(X.kind === 'recipe'){
+      X.voice.stop(at);
+      this._texture = null;
+      return;
+    }
     for(i = 0; i < X.nodes.length; i++){ try { X.nodes[i].stop(at); } catch(e){} }
     if(X.noise){ try { X.noise.stop(at); } catch(e){} }
     if(X.bands) for(i = 0; i < X.bands.length; i++){
