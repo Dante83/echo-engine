@@ -183,6 +183,7 @@ Echo.core.texture = Echo.core.texture || {};
 
   //What, about a layer, needs NEW NODES to change (everything else is a param glide).
   function signature(L){
+    if(L.events || L.clip) return 'events';            //bank-only layers (events, recorded clips): silent here
     var f = L.flutter, w = L.wobble;
     var fs = f && +f.depth > 0 ? ('f' + Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10)) : '-';
     var ws = w && +w.cents > 0 ? 'w' : '-';
@@ -193,6 +194,9 @@ Echo.core.texture = Echo.core.texture || {};
     var ctx = this.ctx, t = ctx.currentTime;
     var n = {};
     n.sig = signature(L);
+    //EVENT layers (bubbles, plunges) exist only in the recipe bank's worklet. Here they are a
+    //silent placeholder: a node graph of thousands of one-shots is exactly what the bank replaced.
+    if(n.sig === 'events'){ n.events = true; return n; }
     n.src = ctx.createBufferSource();
     n.src.buffer = RecipeVoice.carrier(ctx, L.noise);
     n.src.loop = true;
@@ -257,6 +261,7 @@ Echo.core.texture = Echo.core.texture || {};
   };
 
   RecipeVoice.prototype._fadeOut = function(n, t){
+    if(n.events) return;
     try { n.vca.gain.cancelScheduledValues(t); n.vca.gain.setTargetAtTime(0, t, 0.03); } catch(e){}
     if(n.modGain) try { n.modGain.gain.cancelScheduledValues(t); n.modGain.gain.setTargetAtTime(0, t, 0.03); } catch(e){}
     n.ctxTime = this.ctx.currentTime;
@@ -276,7 +281,7 @@ Echo.core.texture = Echo.core.texture || {};
     var solo = WR.soloing(this.recipe), o = this._t;
     for(var i = 0; i < L.length; i++){
       var n = this.layers[i], layer = L[i];
-      if(!n || !layer) continue;
+      if(!n || !layer || n.events) continue;
       WR.targets(layer, this.recipe, drv, bundle, solo, o);
       var type = layer.filter || 'bandpass';
       if(n.filter.type !== type) try { n.filter.type = type; } catch(e){}

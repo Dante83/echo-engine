@@ -1,0 +1,61 @@
+{
+ "_note": "Recorded water beds were TRIED (round 9b) and rolled back: by ear the ocean and lapping sounded weird and the classes did not blend, and recordings are what authors can already place themselves. The engine's clip layers remain; nothing ships clips. Re-run make-clips.js to rebuild assets/water if ever wanted.",
+ "clips": {
+  "trickle": {
+   "source": "../../../../a-faraway-land/for_claub/Sounds/water/trickle/363120__thewoodlandnomad__water-trickle.wav",
+   "start": 1,
+   "seconds": 30,
+   "license": "CC0",
+   "credit": "freesound 363120, thewoodlandnomad"
+  },
+  "creek": {
+   "source": "../../../../a-faraway-land/for_claub/Sounds/water/creek/231536__vkproduktion__creek-06-loop.wav",
+   "start": 0.5,
+   "seconds": 35,
+   "license": "CC0",
+   "credit": "freesound 231536, vkproduktion"
+  },
+  "river": {
+   "source": "../../../../a-faraway-land/for_claub/Sounds/water/river/261225__lwdickens__bow-river-water-winter-ice.wav",
+   "start": 20,
+   "seconds": 45,
+   "license": "CC0",
+   "credit": "freesound 261225, lwdickens"
+  },
+  "rapids": {
+   "source": "../../../../a-faraway-land/for_claub/Sounds/water/rapids/607824__postproddog__rushing-rapids.mp3",
+   "start": 20,
+   "seconds": 45,
+   "license": "CC0",
+   "credit": "freesound 607824, postproddog"
+  },
+  "fall": {
+   "source": "../../../../a-faraway-land/for_claub/Sounds/water/fall/636069__coalcon__spokane-falls-spokane-river.m4a",
+   "start": 0.5,
+   "seconds": 23.5,
+   "license": "CC0",
+   "credit": "freesound 636069, coalcon"
+  },
+  "surf": {
+   "source": "../../../../a-faraway-land/for_claub/Sounds/water/surf/755303__ianfsa__sea-waves-gordons-bay.wav",
+   "start": 20,
+   "seconds": 60,
+   "license": "CC0",
+   "credit": "freesound 755303, ianfsa"
+  },
+  "lake_shore": {
+   "source": "../../../../a-faraway-land/for_claub/Sounds/water/lake shore/318064__ceich93__water_lapping_river.wav",
+   "start": 5,
+   "seconds": 45,
+   "license": "CC0",
+   "credit": "freesound 318064, ceich93"
+  },
+  "lapping": {
+   "source": "../../../../a-faraway-land/for_claub/Sounds/water/lapping middle/523399__cyoung510__waves-lapping.wav",
+   "start": 0.3,
+   "seconds": 7.5,
+   "license": "CC0",
+   "credit": "freesound 523399, cyoung510"
+  }
+ }
+}

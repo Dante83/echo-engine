@@ -1,5 +1,11 @@
 //core/texture/water-recipes — the shipped water recipe bundle.
 //
+//⚠ ROUND 9 ROLLBACK (Dante, 2026-10-05): rounds 7–8 put synthetic EVENTS (bubbles, plunges) into creek,
+//trickle, surf and lap, and by ear they were "boiling grease", "BAM BAM BAM" and white noise. Every recipe
+//here is back to its saved version (echo f20f0a0) EXCEPT underwater, which kept its fitted bed and bubble
+//events ("somehow we got underwater good"). Next: RECORDED water beds (GrainGraph walks of real recordings
+//in the bank), with synthesis only where it earns its place. The event engine stays in the bank.
+//
 //FITTED vs SEEDS (2026-10-05). creek, river, rapids, fall and the underwater drone are FITTED
 //to recordings (octave-band shape; see each block, and echo-engine/tools/breakwater/fit). Those
 //recordings are FUSED noise (kurtosis ≈ 3), so filtered noise is the right model. trickle, surf and
@@ -216,18 +222,20 @@ Echo.core.texture.WATER_RECIPES = {
         amp: { A: 0.5, W: 0.4, S: 0.4 } }
     ]},
 
-    //FITTED 2026-10-05 to underwater (freesound 179927, yosarrian) by echo-engine/tools/breakwater/fit (fit-water.js on
-    //targets.json): octave-band shape 63 Hz–8 kHz, rms error 13.2 → 3.6 dB. Rendered through the
-    //recipe bank at drivers {}, then re-scaled to the loudness of the recipe it
-    //replaced, so the world calibration holds. Every layer kept within 18 dB of the recording in its own
-    //band, so each driver law stays alive. (Round 6 removed the chopped and hissing layers; this is the
-    //shape under them, measured.)
+    //FITTED to underwater (freesound 179927, yosarrian) by echo-engine/tools/breakwater/fit:
+    //octave-band shape from 63 Hz to 8 kHz, rms error 3.6 → 3.6 dB, and TEXTURE (band kurtosis: events vs fused),
+    //rendered through the recipe bank at drivers {} and re-scaled to the
+    //loudness of the recipe it replaced, so the world calibration holds. Every layer was kept within 18 dB
+    //of the recording in its own band, so each driver law stays alive. Re-fit after new recordings:
+    //bands.py → fit-water.js → write-recipes.js.
     underwater: { id: 'underwater', name: 'Under the surface', gain: 0, layers: [
-      { id: 'drone', noise: 'white', filter: 'lowpass', fc: 270, q: 4, level: -24.8 },
-      { id: 'sub', noise: 'brown', filter: 'lowpass', fc: 60, q: 0.7, level: -11.4 },
-      { id: 'press', noise: 'pink', filter: 'lowpass', fc: 180, q: 1, level: -14.8,
+      { id: 'drone', noise: 'white', filter: 'lowpass', fc: 270, q: 4, level: -18.4 },
+      { id: 'sub', noise: 'brown', filter: 'lowpass', fc: 60, q: 0.7, level: -17.5 },
+      { id: 'press', noise: 'pink', filter: 'lowpass', fc: 180, q: 1, level: -7.4,
         flutter: { rate: 0.3, depth: 0.3, sharp: 0 } },
-      { id: 'trace', noise: 'pink', filter: 'bandpass', fc: 1800, q: 1, level: -55.4 }
+      { id: 'bubbles', level: -57.4,
+        events: { kind: 'bubbles', rate: 12, rMin: 0.0015, rMax: 0.008, sizeExp: 1.5, chirp: 0.25, maxLive: 32 } },
+      { id: 'trace', noise: 'pink', filter: 'bandpass', fc: 1800, q: 0.8, level: -49.7 }
     ]}
   }
 };

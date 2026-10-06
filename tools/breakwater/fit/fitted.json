@@ -23,7 +23,7 @@
      "at": 0.25,
      "width": 0.3
     },
-    "level": -35
+    "level": -36.9
    },
    {
     "noise": "pink",
@@ -44,7 +44,7 @@
      "depth": 0.5,
      "sharp": 0.3
     },
-    "level": -42.4
+    "level": -42.1
    },
    {
     "noise": "pink",
@@ -65,7 +65,7 @@
      "depth": 0.3,
      "sharp": 0
     },
-    "level": -25.4
+    "level": -24
    },
    {
     "noise": "pink",
@@ -87,7 +87,7 @@
      "depth": 0.2,
      "sharp": 0
     },
-    "level": -15.4
+    "level": -15.2
    },
    {
     "noise": "pink",
@@ -108,22 +108,139 @@
      "depth": 0.2,
      "sharp": 0
     },
-    "level": -22.7
+    "level": -33.5
    },
    {
-    "id": "top",
+    "id": "sparkle",
+    "events": {
+     "kind": "bubbles",
+     "rate": 140,
+     "rateLaw": {
+      "A": 1,
+      "v": 1.5
+     },
+     "rMin": 0.0004,
+     "rMax": 0.0012,
+     "sizeExp": 2.2,
+     "maxLive": 96
+    },
+    "amp": {
+     "v": 0.5
+    },
+    "pitch": {
+     "d": -0.1
+    },
+    "level": -34.1
+   }
+  ],
+  "_fit": {
+   "recording": "creek",
+   "drivers": {
+    "v": 1,
+    "d": 0.3,
+    "A": 100,
+    "e": 0.5
+   },
+   "from": 63,
+   "before": 1.7,
+   "after": 1.4
+  }
+ },
+ "trickle": {
+  "id": "trickle",
+  "name": "Trickle",
+  "gain": -6,
+  "layers": [
+   {
+    "id": "drops",
+    "events": {
+     "kind": "bubbles",
+     "rate": 15,
+     "rateLaw": {
+      "A": 1,
+      "v": 1
+     },
+     "rMin": 0.001,
+     "rMax": 0.012,
+     "sizeExp": 1.5,
+     "chirp": 0.12,
+     "maxLive": 48
+    },
+    "amp": {
+     "v": 0.5
+    },
+    "pitch": {
+     "d": -0.1
+    },
+    "level": -34.2
+   },
+   {
+    "id": "fine",
+    "events": {
+     "kind": "bubbles",
+     "rate": 80,
+     "rateLaw": {
+      "A": 1,
+      "v": 1.2
+     },
+     "rMin": 0.0004,
+     "rMax": 0.0015,
+     "sizeExp": 2,
+     "maxLive": 64
+    },
+    "amp": {
+     "v": 0.5
+    },
+    "level": -46.2
+   },
+   {
     "noise": "pink",
-    "filter": "highpass",
-    "fc": 7000,
-    "q": 0.5,
+    "filter": "bandpass",
+    "fc": 1200,
+    "q": 0.8,
+    "id": "flow",
     "amp": {
      "A": 0.5,
-     "d": 0.2,
-     "v": 2
+     "d": 0.5,
+     "v": 1
     },
-    "level": -44.7
+    "pitch": {
+     "d": -0.15,
+     "v": 0.15
+    },
+    "flutter": {
+     "rate": 0.8,
+     "depth": 0.3,
+     "sharp": 0
+    },
+    "level": -32.5
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 400,
+    "q": 1,
+    "id": "under",
+    "amp": {
+     "A": 0.5,
+     "d": 0.8,
+     "v": 0.5
+    },
+    "level": -48.2
    }
-  ]
+  ],
+  "_fit": {
+   "recording": "trickle",
+   "drivers": {
+    "v": 0.6,
+    "d": 0.04,
+    "A": 100,
+    "e": 0.8
+   },
+   "from": 63,
+   "before": 3.9,
+   "after": 4.6
+  }
  },
  "river": {
   "id": "river",
@@ -144,7 +261,7 @@
     "pitch": {
      "d": -0.2
     },
-    "level": -55.4
+    "level": -54.2
    },
    {
     "noise": "pink",
@@ -165,7 +282,7 @@
      "depth": 0.3,
      "sharp": 0
     },
-    "level": -27.4
+    "level": -27.3
    },
    {
     "noise": "white",
@@ -191,7 +308,7 @@
      "depth": 0.3,
      "sharp": 0.2
     },
-    "level": -0.7
+    "level": -0.6
    },
    {
     "noise": "white",
@@ -214,7 +331,7 @@
      "depth": 0.25,
      "sharp": 0
     },
-    "level": -21.4
+    "level": -21.6
    },
    {
     "noise": "white",
@@ -231,9 +348,21 @@
      "at": 0.4,
      "width": 0.4
     },
-    "level": -29.3
+    "level": -29.2
    }
-  ]
+  ],
+  "_fit": {
+   "recording": "river",
+   "drivers": {
+    "v": 0.8,
+    "d": 1.2,
+    "A": 400,
+    "e": 0.2
+   },
+   "from": 63,
+   "before": 1.3,
+   "after": 1.3
+  }
  },
  "rapids": {
   "id": "rapids",
@@ -264,7 +393,7 @@
      "depth": 0.4,
      "sharp": 0.2
     },
-    "level": -53.2
+    "level": -39
    },
    {
     "noise": "pink",
@@ -285,7 +414,7 @@
      "depth": 0.3,
      "sharp": 0
     },
-    "level": -20.6
+    "level": -7.7
    },
    {
     "noise": "white",
@@ -312,7 +441,7 @@
      "depth": 0.25,
      "sharp": 0
     },
-    "level": -10.6
+    "level": 1.3
    },
    {
     "noise": "white",
@@ -336,7 +465,7 @@
      "depth": 0.2,
      "sharp": 0
     },
-    "level": -33.3
+    "level": -21
    },
    {
     "noise": "white",
@@ -354,9 +483,78 @@
      "at": 0.4,
      "width": 0.3
     },
-    "level": -50.3
+    "level": -38
+   },
+   {
+    "id": "spray",
+    "events": {
+     "kind": "bubbles",
+     "rate": 60,
+     "rateLaw": {
+      "A": 1,
+      "v": 1.5,
+      "e": 1
+     },
+     "rMin": 0.0004,
+     "rMax": 0.0011,
+     "sizeExp": 2.2,
+     "maxLive": 96
+    },
+    "amp": {
+     "v": 0.5
+    },
+    "onset": {
+     "on": "e",
+     "at": 0.4,
+     "width": 0.3
+    },
+    "level": -36.7
+   },
+   {
+    "id": "plunge",
+    "level": -14,
+    "events": {
+     "kind": "plunge",
+     "rate": 0.8,
+     "rateLaw": {
+      "A": 0.5,
+      "v": 1,
+      "d": 1
+     },
+     "fPlunge": 110,
+     "thumpSec": 0.3,
+     "drop": 0.35,
+     "splash": 0.6,
+     "splashFc": 1100,
+     "splashSec": 0.2,
+     "swarm": 6,
+     "maxLive": 48
+    },
+    "amp": {
+     "d": 0.5
+    },
+    "pitch": {
+     "d": -0.2
+    },
+    "onset": {
+     "on": "d",
+     "at": 0.8,
+     "width": 0.4
+    }
    }
-  ]
+  ],
+  "_fit": {
+   "recording": "rapids",
+   "drivers": {
+    "v": 2.2,
+    "d": 0.6,
+    "A": 300,
+    "e": 1
+   },
+   "from": 63,
+   "before": 3.8,
+   "after": 3.6
+  }
  },
  "fall": {
   "id": "fall",
@@ -376,7 +574,13 @@
     "pitch": {
      "H": -0.15
     },
-    "level": -17.5
+    "flutter": {
+     "rate": 0.5,
+     "depth": 0.4,
+     "sharp": 0.2,
+     "group": "swell"
+    },
+    "level": -27.7
    },
    {
     "noise": "pink",
@@ -393,10 +597,11 @@
     },
     "flutter": {
      "rate": 0.5,
-     "depth": 0.25,
-     "sharp": 0
+     "depth": 0.4,
+     "sharp": 0.2,
+     "group": "swell"
     },
-    "level": -22.4
+    "level": -28.8
    },
    {
     "noise": "pink",
@@ -412,7 +617,13 @@
      "Q": -0.1,
      "H": -0.2
     },
-    "level": -14.5
+    "flutter": {
+     "rate": 0.5,
+     "depth": 0.4,
+     "sharp": 0.2,
+     "group": "swell"
+    },
+    "level": -10.6
    },
    {
     "noise": "pink",
@@ -427,7 +638,13 @@
     "pitch": {
      "H": -0.1
     },
-    "level": -15.5
+    "flutter": {
+     "rate": 0.5,
+     "depth": 0.4,
+     "sharp": 0.2,
+     "group": "swell"
+    },
+    "level": -12.7
    },
    {
     "noise": "pink",
@@ -439,7 +656,13 @@
      "Q": 0.4,
      "H": 0.6
     },
-    "level": -19.8
+    "flutter": {
+     "rate": 0.5,
+     "depth": 0.4,
+     "sharp": 0.2,
+     "group": "swell"
+    },
+    "level": -15.4
    },
    {
     "id": "air",
@@ -451,9 +674,46 @@
      "Q": 0.4,
      "H": 0.7
     },
-    "level": -25.8
+    "level": -22.7
+   },
+   {
+    "id": "plunge",
+    "events": {
+     "kind": "plunge",
+     "rate": 3,
+     "rateLaw": {
+      "Q": 0.7,
+      "H": 0.3
+     },
+     "fPlunge": 80,
+     "thumpSec": 0.35,
+     "drop": 0.4,
+     "splash": 0.6,
+     "splashFc": 1000,
+     "splashQ": 0.7,
+     "splashSec": 0.25,
+     "swarm": 4,
+     "maxLive": 96
+    },
+    "amp": {
+     "H": 0.25
+    },
+    "pitch": {
+     "H": -0.15
+    },
+    "level": -26
    }
-  ]
+  ],
+  "_fit": {
+   "recording": "fall",
+   "drivers": {
+    "Q": 30,
+    "H": 15
+   },
+   "from": 63,
+   "before": 0.3,
+   "after": 0.3
+  }
  },
  "underwater": {
   "id": "underwater",
@@ -466,7 +726,7 @@
     "filter": "lowpass",
     "fc": 270,
     "q": 4,
-    "level": -24.8
+    "level": -18.4
    },
    {
     "id": "sub",
@@ -474,7 +734,7 @@
     "filter": "lowpass",
     "fc": 60,
     "q": 0.7,
-    "level": -11.4
+    "level": -17.5
    },
    {
     "id": "press",
@@ -487,16 +747,99 @@
      "depth": 0.3,
      "sharp": 0
     },
-    "level": -14.8
+    "level": -7.4
+   },
+   {
+    "id": "bubbles",
+    "events": {
+     "kind": "bubbles",
+     "rate": 12,
+     "rMin": 0.0015,
+     "rMax": 0.008,
+     "sizeExp": 1.5,
+     "chirp": 0.25,
+     "maxLive": 32
+    },
+    "level": -57.4
    },
    {
     "noise": "pink",
     "filter": "bandpass",
     "fc": 1800,
-    "q": 1,
+    "q": 0.8,
     "id": "trace",
-    "level": -55.4
+    "level": -49.7
    }
-  ]
+  ],
+  "_fit": {
+   "recording": "underwater",
+   "drivers": {},
+   "from": 63,
+   "before": 3.6,
+   "after": 3.6
+  }
+ },
+ "lap": {
+  "id": "lap",
+  "name": "Lapping on a lake shore",
+  "gain": 0,
+  "layers": [
+   {
+    "id": "slap",
+    "events": {
+     "kind": "plunge",
+     "trigger": "Sn",
+     "fPlunge": 450,
+     "thumpSec": 0.04,
+     "drop": 0.3,
+     "thump": 0.5,
+     "splash": 1,
+     "splashFc": 1300,
+     "splashQ": 1.2,
+     "splashSec": 0.07,
+     "swarm": 5,
+     "swarmRMin": 0.0006,
+     "swarmRMax": 0.003,
+     "maxLive": 48
+    },
+    "amp": {
+     "A": 0.5,
+     "W": 0.5
+    },
+    "pitch": {
+     "W": -0.1
+    },
+    "level": -16.1
+   },
+   {
+    "noise": "white",
+    "filter": "bandpass",
+    "fc": 900,
+    "q": 1.2,
+    "id": "bed",
+    "amp": {
+     "A": 0.5,
+     "W": 0.4
+    },
+    "flutter": {
+     "rate": 0.5,
+     "depth": 0.3,
+     "sharp": 0
+    },
+    "level": -12.8
+   }
+  ],
+  "_fit": {
+   "recording": "lake_shore",
+   "drivers": {
+    "W": 0.02,
+    "T": 0.6,
+    "A": 20,
+    "S": 0.5
+   },
+   "from": 250,
+   "before": 1.8,
+   "after": 1.3
+  }
  }
 }

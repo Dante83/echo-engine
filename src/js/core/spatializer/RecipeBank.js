@@ -49,15 +49,27 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   function num(v, d){ v = +v; return (v === v && v !== Infinity && v !== -Infinity) ? v : d; }
 
   function signatureOf(L){
-    var f = L.flutter, w = L.wobble;
+    var f = L.flutter, w = L.wobble, E = L.events;
+    if(L.clip){
+      return { kind: 'noise', clip: String(L.clip), colour: 'white', filter: L.filter || 'none',
+               sharp: f && +f.depth > 0 ? Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10) : -1, wob: false,
+               group: f && +f.depth > 0 && f.group ? String(f.group) : undefined };
+    }
+    if(E){
+      //An EVENT layer (bubbles / plunge): its static parameters travel in the spec.
+      var ev = {}, k;
+      for(k in E) if(E.hasOwnProperty(k) && k !== 'kind' && k !== 'rate' && k !== 'rateLaw' && k !== 'trigger') ev[k] = E[k];
+      return { kind: E.kind === 'plunge' ? 'plunge' : 'bubbles', ev: ev, colour: 'white', sharp: -1, wob: false, filter: 'none' };
+    }
     return {
+      group: f && +f.depth > 0 && f.group ? String(f.group) : undefined,
       colour: L.noise === 'pink' || L.noise === 'brown' || L.noise === 'blue' ? L.noise : 'white',
       sharp: f && +f.depth > 0 ? Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10) : -1,
       wob: !!(w && +w.cents > 0),
       filter: L.filter || 'bandpass'
     };
   }
-  function sigKey(s){ return s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter; }
+  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
 
   //opts: { voices, direct, buses, moduleUrl (else a Blob URL of the module), destinationBuses }
   function RecipeBank(ctx, buses, opts){
@@ -142,6 +154,59 @@ Echo.core.spatializer = Echo.core.spatializer || {};
         this._directFreeAt.push(0);
       }
     }
+  };
+
+  //--- RECORDED WATER CLIPS (assets/water, water-clips.json) ----------------------------------
+  //Loaded ONCE per bank, on first use: fetch + decodeAudioData (the browser resamples to this
+  //context's rate) + the grain map, RMS normalised to a noise carrier's (0.25), posted to the worklet.
+  //state per name: 'loading' | 'ready' | 'failed'. A recipe whose clips are not all ready plays its
+  //`fallbackOnly` layers instead (see pump).
+  //Where the clips live: Echo.config.waterClipBase, else next to this script (…/src/js/core/spatializer/
+  //→ …/assets/water/), else /echo-engine/assets/water/.
+  var SCRIPT_SRC = (typeof document !== 'undefined' && document.currentScript && document.currentScript.src) || '';
+  RecipeBank.clipBase = function(){
+    if(Echo.config && Echo.config.waterClipBase) return Echo.config.waterClipBase.replace(/\/?$/, '/');
+    if(SCRIPT_SRC && /\/src\/js\/core\/spatializer\/RecipeBank\.js/.test(SCRIPT_SRC)) return SCRIPT_SRC.replace(/src\/js\/core\/spatializer\/RecipeBank\.js.*$/, 'assets/water/');
+    return '/echo-engine/assets/water/';
+  };
+  function b64(str){ var bin = atob(str), u = new Uint8Array(bin.length); for(var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+  RecipeBank.prototype.clipState = function(name){ return (this._clips && this._clips[name]) || null; };
+  RecipeBank.prototype._ensureClip = function(name){
+    var C = this._clips || (this._clips = {});
+    if(C[name]) return C[name];
+    C[name] = 'loading';
+    var self = this, base = RecipeBank.clipBase();
+    var manifest = this._clipManifest || (this._clipManifest = fetch(base + 'water-clips.json').then(function(r){ if(!r.ok) throw new Error('water-clips.json ' + r.status); return r.json(); }));
+    manifest.then(function(M){
+      var e = M && M.clips && M.clips[name];
+      if(!e) throw new Error('no clip ' + name + ' in water-clips.json');
+      return Promise.all([
+        fetch(base + e.url).then(function(r){ if(!r.ok) throw new Error(e.url + ' ' + r.status); return r.arrayBuffer(); })
+          .then(function(buf){ return self.ctx.decodeAudioData(buf); }),
+        fetch(base + e.grain).then(function(r){ if(!r.ok) throw new Error(e.grain + ' ' + r.status); return r.json(); })
+      ]);
+    }).then(function(res){
+      var ab = res[0], g = res[1], sr = self.ctx.sampleRate, n = ab.length, pcm = new Float32Array(n), ch, i;
+      for(ch = 0; ch < ab.numberOfChannels; ch++){ var d = ab.getChannelData(ch); for(i = 0; i < n; i++) pcm[i] += d[i] / ab.numberOfChannels; }
+      var ss = 0; for(i = 0; i < n; i++) ss += pcm[i] * pcm[i];
+      var k = 0.25 / (Math.sqrt(ss / n) || 1); for(i = 0; i < n; i++) pcm[i] *= k;
+      var nbB = b64(g.neighbours), nb = new Int16Array(nbB.buffer, nbB.byteOffset, nbB.byteLength >> 1), wt = b64(g.weights);
+      var grainN = Math.max(64, Math.round(sr * g.grainMs / 1000)); grainN += grainN & 1;
+      var hopN = Math.round(sr * g.hopMs / 1000);
+      if(!self.node) throw new Error('bank not built');
+      self.node.port.postMessage({ t: 'clip', name: name, pcm: pcm, grainN: grainN, hopN: hopN, count: g.count, k: g.k, nb: nb, wt: wt }, [pcm.buffer]);
+      C[name] = 'ready';
+    }).catch(function(err){
+      C[name] = 'failed';
+      console.warn('[echo] water clip "' + name + '" unavailable, its recipe plays the synthetic fallback:', err && err.message || err);
+    });
+    return C[name];
+  };
+  //Are all of this recipe's clips ready? (Kicks off loading on first ask.)
+  RecipeBank.prototype._clipsReady = function(recipe){
+    var L = (recipe && recipe.layers) || [], ok = true;
+    for(var i = 0; i < L.length; i++) if(L[i] && L[i].clip && this._ensureClip(L[i].clip) !== 'ready') ok = false;
+    return ok;
   };
 
   RecipeBank.prototype.has = function(id){ return !!this.records[id]; };
@@ -251,6 +316,10 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       r = rendered[i];
       var M = r.model, recipe = r.desc.recipe, L = recipe.layers || [], drv = r.desc.drivers || {};
       var bundle = M.bundle, solo = M.soloing(recipe);
+      //FALLBACK: a recipe with clips plays its clip layers once they are all ready, and its
+      //`fallbackOnly` layers until then (or for good, if one failed). The worklet smooths the swap.
+      var hasClip = false; for(var hc = 0; hc < L.length; hc++) if(L[hc].clip){ hasClip = true; break; }
+      var clipsOn = hasClip && this._clipsReady(recipe);
       //Pan: equal power between the two nearest buses. Continuous across a bus boundary
       //(wB → 1 there, and becomes the next pair's wA = 1), which the worklet relies on.
       var az = Math.atan2(r.x, -r.z); if(az < 0) az += TAU2;
@@ -261,6 +330,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var p = o + H;
       for(var l = 0; l < L.length; l++, p += P){
         M.targets(L[l], recipe, drv, bundle, solo, t);
+        if(hasClip && (L[l].fallbackOnly ? clipsOn : (L[l].clip && !clipsOn))) t.amp = 0;
         buf[p] = num(t.amp, 0); buf[p + 1] = num(t.fc, 1000); buf[p + 2] = num(t.q, 0.7);
         buf[p + 3] = num(t.amp, 0) * num(t.depth, 0); buf[p + 4] = num(t.rate, 1);
         buf[p + 5] = num(t.cents, 0); buf[p + 6] = num(t.wobRate, 0.3);

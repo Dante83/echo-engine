@@ -203,6 +203,7 @@ Echo.runtime = Echo.runtime || {};
     st.t += dt;
     if(st.t >= st.period){
       st.t = 0;
+      st.waveN = (st.waveN || 0) + 1;
       //Lake chop is a fraction of a second, but what you hear is the groups that reach the bank:
       //a soft plop every second or few, not every wavelet (round 4's 0.3–0.8 s was a patter).
       st.period = s.cls === 'lap' ? Math.max(1.2, 3 * T) * (0.6 + 1.2 * Math.random()) : T * (0.75 + 0.5 * Math.random());
@@ -210,6 +211,23 @@ Echo.runtime = Echo.runtime || {};
     }
     var rise = s.cls === 'lap' ? 0.15 : Math.min(0.12, 0.1 * st.period);
     return st.peak * (st.t < rise ? st.t / rise : Math.exp(-(st.t - rise) / (0.22 * st.period)));
+  };
+
+  //CRESTS, counted: the trigger a plunge event layer fires on (WaterRecipe `events.trigger: 'Sn'`)
+  //— one crash per breaking wave, one slap per lap. The synthetic clock knows exactly when a wave
+  //starts; a-water's foam is a ragged envelope, so it is read with HYSTERESIS against a slowly
+  //decaying running peak: armed below 25 % of it, fires above 55 %.
+  WaterLayer.prototype._crests = function(rec, S, dt){
+    var st = rec.surge, c = rec.crest || (rec.crest = { n: 0, peak: 0, armed: true, lastWave: -1 });
+    if(st && !st.real){
+      if(st.waveN !== c.lastWave){ c.lastWave = st.waveN; c.n++; }
+      return c.n;
+    }
+    c.peak = Math.max(S, c.peak * Math.exp(-dt / 10));
+    if(c.peak < 0.02) return c.n;
+    if(S < 0.25 * c.peak) c.armed = true;
+    else if(c.armed && S > 0.55 * c.peak){ c.armed = false; c.n++; }
+    return c.n;
   };
 
   //a-water's getSeaState(): { valid, Hs, Tp, dirX, dirZ }. Invalid or absent keeps the calm
@@ -284,7 +302,11 @@ Echo.runtime = Echo.runtime || {};
       if(!this.entries.hasOwnProperty(k)) continue;
       var rec = this.entries[k];
       this._drive(rec.desc.drivers, rec.src);
-      if(rec.src.cls === 'surf' || rec.src.cls === 'lap') rec.desc.drivers.S = this._surge(rec, dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016);
+      if(rec.src.cls === 'surf' || rec.src.cls === 'lap'){
+        var sdt = dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016, drv = rec.desc.drivers;
+        drv.S = this._surge(rec, sdt);
+        drv.Sn = this._crests(rec, drv.S, sdt);
+      }
     }
     return this;
   };

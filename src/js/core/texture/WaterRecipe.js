@@ -52,6 +52,22 @@
 //      flutter.rateOn: driver the flutter rate follows (default 'v'), with rateExp
 //    }] }
 //
+//EVENT LAYERS (2026-10-05; rendered by the recipe bank's worklet only — the node-graph path is
+//silent for them). Instead of noise/filter, a layer may carry
+//    events: { kind: 'bubbles'|'plunge', rate (events/s at the ref drivers), rateLaw {driver: exp},
+//              trigger: driver name (a COUNTER: one event per step, e.g. 'Sn' = surge crests),
+//              …kind params (bubbles: rMin, rMax m, sizeExp, chirp, decay, maxLive, gain;
+//              plunge: fPlunge Hz, thumpSec, drop, thump, splash, splashFc, splashQ, splashSec,
+//              swarm, swarmRMin, swarmRMax, swarmGain) }
+//`level`/`amp`/`onset` work as for noise (per-event loudness); `pitch` scales the bubble pitch
+//(radii) or the plunge's cavity and splash. See core/worklet/recipe-bank-module, EVENTS.
+//
+//CLIP LAYERS (round 9, recorded water): `clip: '<name>'` plays a real recording (assets/water,
+//water-clips.json) as a grain walk in the recipe bank. `filter` may be 'none'. `speed: {driver: exp}`
+//scales its playback rate (a faster stream reads a touch higher). `fallbackOnly: true` marks a layer
+//(the old synthetic bed) that plays only while the recipe's clips are loading or if one failed —
+//and always on the node-graph path, which cannot play clips.
+//
 //DRIVERS, per evaluation: { Q, v, e, H, A, d, W, T, S, gain }. Missing drivers read as the reference value
 //(so an exponent on a driver the caller never sends is a no-op, not a silence), except `gain`
 //which defaults to 1.
@@ -180,6 +196,26 @@ Echo.core.texture = Echo.core.texture || {};
     out = out || {};
     var silent = layer.mute || (soloing && !layer.solo);
     out.amp = silent ? 0 : WT.ampOf(layer, recipe, drv, bundle);
+    if(layer.clip){
+      //Clip: fc/q only matter if it has a filter; wobRate carries the PLAYBACK RATE.
+      out.fc = WT.fcOf(layer, drv, bundle);
+      out.q = clamp(num(layer.q, 0.7), 0.0001, 60);
+      var fl = layer.flutter;
+      if(fl && num(fl.depth, 0) > 0){ out.rate = clamp(num(fl.rate, 4), WT.RATE_MIN, WT.RATE_MAX); out.depth = clamp(num(fl.depth, 0), 0, 1); }
+      else { out.rate = 1; out.depth = 0; }
+      out.cents = 0;
+      out.wobRate = clamp(law(layer.speed, drv, bundle.ref), 0.5, 2);
+      return out;
+    }
+    var ev = layer.events;
+    if(ev){
+      //Event layer: fc is a PITCH SCALE, rate is events/s, wobRate carries the trigger counter.
+      out.fc = clamp(law(layer.pitch, drv, bundle.ref), 0.05, 20);
+      out.q = 1; out.depth = 0; out.cents = 0;
+      out.rate = Math.max(0, num(ev.rate, 0) * law(ev.rateLaw, drv, bundle.ref));
+      out.wobRate = ev.trigger ? num(drv && drv[ev.trigger], 0) : 0;
+      return out;
+    }
     out.fc = WT.fcOf(layer, drv, bundle);
     out.q = clamp(num(layer.q, 0.7), 0.0001, 60);
     var fl = layer.flutter;

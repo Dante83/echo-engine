@@ -107,8 +107,12 @@ const CASES = [
 //deterministic enough for tight bands. The FLUTTER on its own, below, needs a long window —
 //surf swells at ~1/6 Hz, so a few seconds hold one swell and two renders of the SAME engine
 //differ by ±3 dB (that is what this test measured before it was split).
+//EVENT layers (bubbles, plunges) exist only in the bank — the node graph is silent for them by
+//design — so the renderer comparisons are over the noise layers only.
+//(Round 9: and no CLIP layers — the comparison is of the SYNTHETIC path, which is the fallback.)
+function noEvents(recipe){ return Object.assign({}, recipe, { layers: recipe.layers.filter(l => !l.events && !l.clip) }); }
 function still(recipe){
-  return Object.assign({}, recipe, { layers: recipe.layers.map(l => Object.assign({}, l, { flutter: undefined })) });
+  return Object.assign({}, recipe, { layers: noEvents(recipe).layers.map(l => Object.assign({}, l, { flutter: undefined })) });
 }
 for(const [name, rec, model, drv] of CASES){
   test('same sound as the node graph: ' + name + ' (flutter still; level ±1.5 dB, every octave band with energy ±3 dB)', async () => {
@@ -130,8 +134,8 @@ for(const [name, rec, model, drv] of CASES){
 test('same flutter as the node graph: surf (fast swell) and creek over 40 s (long-run level ±1.5 dB)', async () => {
   const cases = [['creek', CASES[0][1], WT, CASES[0][3]], ['surf', CASES[2][1], WT, Object.assign({}, CASES[2][3], { T: 0.8 })]];
   for(const [name, rec, model, drv] of cases){
-    const a = await renderNode(rec(), model, Object.assign({ gain: 1 }, drv), 41);
-    const b = renderBank(rec(), model, Object.assign({ gain: 1 }, drv), 41);
+    const a = await renderNode(noEvents(rec()), model, Object.assign({ gain: 1 }, drv), 41);
+    const b = renderBank(noEvents(rec()), model, Object.assign({ gain: 1 }, drv), 41);
     const la = 20 * Math.log10(rms(a)), lb = 20 * Math.log10(rms(b));
     approx(lb, la, 1.5, name + ' level ' + lb.toFixed(1) + ' vs node ' + la.toFixed(1) + ' dB');
   }
@@ -280,6 +284,96 @@ test('direct hysteresis: a near-tie does not take a held direct panner', async (
   eq(B.records[2].direct, -1);
 });
 
+//--- EVENTS: bubbles and plunges ----------------------------------------------------------
+function renderEvents(spec, amp, rate, trigAt, sec){
+  const b = new Bank(SR, { buses: 16 }); b.message({ t: 'add', id: 1, layers: [spec] });
+  const n = SR * sec, out = new Float32Array(n), Q = 128, bus = [...Array(16)].map(() => new Float32Array(Q)), z = new Float32Array(Q);
+  for(let s = 0, k = 0; s < n; s += Q, k++){
+    if(k % 12 === 0){ const p = new Float32Array(18); p.set([1, 1, 1, 22050, 10, 0, 0, 1, 0, -1, 1, amp, 1, 1, 0, rate, 0, trigAt ? trigAt(s / SR) : 0]); b.message({ t: 'p', buf: p }); }
+    for(const a of bus) a.fill(0); b.process({ bus, rev: z, head: [z, z], direct: null }, Q); out.set(bus[0].subarray(0, Math.min(Q, n - s)), s);
+  }
+  return out;
+}
+const kurt = x => { let m2 = 0, m4 = 0; for(const v of x){ m2 += v * v; m4 += v * v * v * v; } m2 /= x.length; m4 /= x.length; return m4 / (m2 * m2); };
+function peakHz(x){ let best = 0, bf = 0; const N = 4096; for(let f = 200; f < 6000; f *= 1.01){ let re = 0, im = 0; for(let i = 0; i < N; i++){ const a = 2 * Math.PI * f * i / SR; re += x[i] * Math.cos(a); im += x[i] * Math.sin(a); } const p = re * re + im * im; if(p > best){ best = p; bf = f; } } return bf; }
+
+test('a bubble rings at its Minnaert frequency (3 mm → ~1 kHz)', () => {
+  const x = renderEvents({ kind: 'bubbles', ev: { rMin: 0.003, rMax: 0.0030001, chirp: 0 } }, 1, 0, t => t > 0.1 ? 1 : 0, 0.3);
+  approx(peakHz(x.subarray(Math.floor(0.1 * SR))), 1000, 60, 'peak');
+});
+//Dante's question, pinned: "does the creek get that noise texture because the water moves so fast we
+//can no longer distinguish the events?" Yes — the SAME bubbles fuse into noise as their rate rises.
+test('density fuses events into noise: kurtosis falls toward 3 as the rate rises; power ∝ rate', () => {
+  const r = (rate, sec) => renderEvents({ kind: 'bubbles', ev: { rMin: 0.0005, rMax: 0.004, sizeExp: 2, maxLive: 400 } }, 1, rate, null, sec).subarray(SR);
+  const sparse = r(10, 8), mid = r(300, 4), dense = r(3000, 4);
+  const K = [kurt(sparse), kurt(mid), kurt(dense)];
+  ok(K[0] > 50 && K[1] > 6 && K[1] < K[0] && K[2] < 6, 'kurtosis ' + K.map(k => k.toFixed(1)).join(' → '));
+  //The power law where the counts are large (~900 vs ~9000 events): at 10/s a few seconds hold only
+  //~30 Poisson events, ±18 % in power, and the check flaked about one run in ten.
+  const lv = x => 10 * Math.log10(x.reduce((a, v) => a + v * v, 0) / x.length);
+  approx(lv(dense) - lv(mid), 10, 1, 'power ∝ rate');
+});
+test('a plunge per trigger step, no more', () => {
+  const x = renderEvents({ kind: 'plunge', ev: { fPlunge: 100, thumpSec: 0.1, splash: 0 } }, 0.5, 0, t => Math.floor(t / 0.5), 2.6);
+  let ev = 0, armed = true;
+  for(let i = 0; i < x.length; i += 480){ let m = 0; for(let j = i; j < i + 480 && j < x.length; j++) m = Math.max(m, Math.abs(x[j])); if(armed && m > 0.2){ ev++; armed = false; } if(m < 0.1) armed = true; }
+  //(Re-arm at 0.1, not 0.02: a plunge's size is random ×0.6–1.4, and the biggest still ring above
+  //0.02 half a second later — the detector, not the engine, then missed the next one.)
+  eq(ev, 5);
+});
+test('the node graph is SILENT for event layers (never a noise stand-in)', async () => {
+  const recipe = { id: 'e', gain: 0, layers: [{ id: 'b', level: 0, events: { kind: 'bubbles', rate: 200, rMin: 0.001, rMax: 0.003 } }] };
+  const a = await renderNode(recipe, WT, { gain: 1 }, 2);
+  eq(rms(a), 0);
+});
+test('WaterRecipe event targets: rate through its own law, the trigger counter passed through', () => {
+  const L = { id: 'x', level: 0, events: { kind: 'plunge', rate: 3, rateLaw: { Q: 0.7 }, trigger: 'Sn' } }, R = { id: 'r', gain: 0, layers: [L] }, t = {};
+  WT.targets(L, R, { Q: 10, Sn: 7 }, WT.bundle, false, t);
+  approx(t.rate, 3 * Math.pow(10, 0.7), 1e-9, 'rate'); eq(t.wobRate, 7, 'trigger');
+});
+
+//--- CLIPS: recorded water as a grain walk (round 9) ------------------------------------------
+//A clip message as RecipeBank posts it: RMS-normalised PCM, grain/hop in samples, a neighbour table.
+function clipMsg(name, pcm, count, k){
+  let ss = 0; for(const v of pcm) ss += v * v; const g = 0.25 / Math.sqrt(ss / pcm.length);
+  const P = Float32Array.from(pcm, v => v * g), hopN = Math.floor((P.length - 5760) / (count - 1));
+  const nb = new Int16Array(count * k), wt = new Uint8Array(count * k).fill(1);
+  for(let i = 0; i < count; i++) for(let j = 0; j < k; j++) nb[i * k + j] = (i + 1 + j * 7) % count;
+  return { t: 'clip', name, pcm: P, grainN: 5760, hopN: hopN, count, k, nb, wt };
+}
+function renderClip(msg, amp, sec, rate){
+  const b = new Bank(SR, { buses: 16 }); b.message(msg);
+  b.message({ t: 'add', id: 1, layers: [{ kind: 'noise', clip: msg.name, colour: 'white', sharp: -1, wob: false, filter: 'none' }] });
+  const p = new Float32Array(18); p.set([1, 1, 1, 22050, 10, 0, 0, 1, 0, -1, 1, amp, 1000, 0.7, 0, 1, 0, rate || 1]); b.message({ t: 'p', buf: p });
+  const n = SR * sec, out = new Float32Array(n), Q = 128, bus = [...Array(16)].map(() => new Float32Array(Q)), z = new Float32Array(Q);
+  for(let s = 0; s < n; s += Q){ for(const a of bus) a.fill(0); b.process({ bus, rev: z, head: [z, z], direct: null }, Q); out.set(bus[0].subarray(0, Math.min(Q, n - s)), s); }
+  return out.subarray(SR / 2);
+}
+test('clip: a grain walk plays the recording at amp × 0.25 RMS, without clicks', () => {
+  //A smooth source (brown-ish) so any seam would show as a step.
+  const src = new Float32Array(SR * 6); let y = 0; for(let i = 0; i < src.length; i++){ y = 0.995 * y + (Math.random() * 2 - 1) * 0.05; src[i] = y; }
+  const x = renderClip(clipMsg('t', src, 80, 4), 0.5, 4);
+  approx(20 * Math.log10(rms(x)), 20 * Math.log10(0.5 * 0.25), 1.5, 'level');
+  let steady = 0; for(let i = 1; i < src.length; i++) steady = Math.max(steady, Math.abs(src[i] - src[i - 1]));
+  steady *= 0.5 * 0.25 / Math.sqrt(src.reduce((a, v) => a + v * v, 0) / src.length);
+  let step = 0; for(let i = 1; i < x.length; i++) step = Math.max(step, Math.abs(x[i] - x[i - 1]));
+  ok(step < 3 * steady, 'largest step ' + step.toExponential(2) + ' vs the source\'s own ' + steady.toExponential(2));
+});
+test('clip: before its clip arrives the layer is silent (never noise, never a crash)', () => {
+  const b = new Bank(SR, { buses: 16 });
+  b.message({ t: 'add', id: 1, layers: [{ kind: 'noise', clip: 'nope', colour: 'white', sharp: -1, wob: false, filter: 'none' }] });
+  const p = new Float32Array(18); p.set([1, 1, 1, 22050, 10, 0, 0, 1, 0, -1, 1, 1, 1000, 0.7, 0, 1, 0, 1]); b.message({ t: 'p', buf: p });
+  const e = quick(b, 0.3); eq(e.bus.reduce((a, v) => a + v, 0), 0);
+});
+test('node graph: plays the fallback, never a clip', async () => {
+  const R = { id: 'c', gain: 0, layers: [{ id: 'bed', clip: 'creek', filter: 'none', level: 0 },
+    { id: 'fb', fallbackOnly: true, noise: 'pink', filter: 'bandpass', fc: 800, q: 0.7, level: -10 }] };
+  const a = await renderNode(R, WT, { gain: 1 }, 2);
+  ok(rms(a) > 1e-3, 'fallback audible');
+  const b = await renderNode({ id: 'c', gain: 0, layers: [R.layers[0]] }, WT, { gain: 1 }, 2);
+  eq(rms(b), 0, 'clip alone: silent');
+});
+
 //--- 3. the real worklet, the real Engine and adapter ---------------------------------------
 globalThis.AudioWorkletNode = W.AudioWorkletNode;
 const MOD = path.join(os.tmpdir(), 'echo-bank-test-' + process.pid + '.js');
@@ -339,6 +433,22 @@ test('asking for more than 32 direct panners clamps to 32 instead of breaking th
   ok(r.engine.bank.ready && !r.engine.bank.failed, 'bank up');
   eq(r.engine.bank.nDirect, 32);
   eq(r.engine.bank.directPanners.length, 32);
+});
+
+test('RecipeBank: synthetic fallback while a clip loads, the recording once ready, fallback for good if it fails', async () => {
+  const r = await rig(0.2, { bankVoices: 8, bankDirect: 0 });
+  const B = r.engine.bank, sent = [];
+  const post = B.node.port.postMessage.bind(B.node.port);
+  //Copy BEFORE posting: the parameter buffer is transferred to the worklet, which empties it here.
+  B.node.port.postMessage = (m, x) => { const pm = m.batch && m.batch.find(e => e.t === 'p'); if(pm) sent.push({ buf: Float32Array.from(pm.buf) }); return post(m, x); };
+  B._clips = { creekX: 'loading' };
+  const recipe = { id: 'c', gain: 0, layers: [{ id: 'bed', clip: 'creekX', filter: 'none', level: 0 },
+    { id: 'fb', fallbackOnly: true, noise: 'pink', filter: 'bandpass', fc: 800, q: 0.7, level: 0 }] };
+  B.add(1, { kind: 'recipe', model: 'WaterRecipe', recipe, drivers: {} }); B.records[1].gain = 1;
+  const amps = () => { const p = sent[sent.length - 1].buf; return [p[11], p[18]]; };   //clip layer, fallback layer
+  B.pump(true); let [c, f] = amps(); ok(c === 0 && f > 0, 'loading: fallback only (' + c + ', ' + f + ')');
+  B._clips.creekX = 'ready'; B.pump(true); [c, f] = amps(); ok(c > 0 && f === 0, 'ready: the recording only');
+  B._clips.creekX = 'failed'; B.pump(true); [c, f] = amps(); ok(c === 0 && f > 0, 'failed: fallback for good');
 });
 
 test('cost: 128 bank voices render faster than real time, and per voice ≥ 5× cheaper than node voices', async () => {

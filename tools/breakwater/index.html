@@ -68,11 +68,13 @@
     <button id="play" class="primary">Play</button>
     <select id="recipe" aria-label="recipe"></select>
     <div class="seg" id="mode" aria-label="renderer">
-      <button data-v="node" class="on">Node graph</button><button data-v="bank">Bank</button>
+      <button data-v="node">Node graph</button><button data-v="bank" class="on">Bank</button>
     </div>
     <div class="seg" id="pos" aria-label="position (bank)">
       <button data-v="ahead" class="on">Ahead</button><button data-v="circle">Circling</button><button data-v="fight">Direct fight</button>
     </div>
+    <button id="ref" title="play the recording this recipe was fitted to, instead of the recipe">Reference</button>
+    <label title="hold whatever plays near −20 dBFS so quiet recipes are audible; off = true relative levels"><input type="checkbox" id="agc" checked /> auto-level <span id="agcDb" class="note"></span></label>
     <label>volume <input id="vol" type="range" min="0" max="1" step="0.01" value="0.5" /></label>
     <span id="status" class="note"></span>
   </header>
@@ -82,6 +84,7 @@
       <div id="drivers"></div>
       <label class="note"><input type="checkbox" id="autoS" checked /> S (surge) runs on a wave clock at period T</label>
       <p class="note">The world sets these per voice; here you hold them still. A slider moved while playing glides, as in the world.</p>
+      <p class="note">⚠ <b>Events</b> layers (bubbles, plunges) play in <b>Bank</b> mode only: the node graph is silent for them by design.</p>
     </section>
     <section>
       <h2>Layers <span class="note">— live level at these drivers</span></h2>
@@ -105,10 +108,20 @@
       T: { min: 0.3, max: 14, step: 0.1, def: 6, label: 'wave period s' },
       S: { min: 0, max: 1, step: 0.01, def: 0.5, label: 'surge' }
     };
-    var state = { recipe: 'creek', mode: 'node', pos: 'ahead', drv: {}, playing: false, t0: 0 };
+    var state = { recipe: 'creek', mode: 'bank', pos: 'ahead', drv: {}, playing: false, t0: 0, ref: false };
+    //Each recipe opens at ITS OWN drivers — the ones it was fitted at (breakwater/fit). With one shared
+    //default (v 1, d 0.3) a "river" was 30 cm deep and "rapids" barely broken, and four recipes
+    //converged on one sound (Dante, round 8).
+    var PRESETS = {
+      trickle: { v: 0.6, d: 0.04, A: 100, e: 0.8 }, creek: { v: 1, d: 0.3, A: 100, e: 0.5 },
+      river: { v: 0.8, d: 1.2, A: 400, e: 0.2 }, rapids: { v: 2.2, d: 0.6, A: 300, e: 1 },
+      fall: { Q: 30, H: 15 }, surf: { W: 0.6, T: 6, A: 100 }, lap: { W: 0.02, T: 0.6, A: 20 }, underwater: {}
+    };
+    var REFS = {};
+    fetch('fit/references.json').then(function(r){ return r.ok ? r.json() : {}; }).then(function(j){ REFS = j || {}; syncRef(); }, function(){});
     for(var k in DRIVERS) state.drv[k] = DRIVERS[k].def;
     var el = function(id){ return document.getElementById(id); };
-    var ctx = null, out = null, analyser = null, rig = null, recipe = null, clock = { t: 0, period: 6, peak: 1 };
+    var ctx = null, out = null, analyser = null, rig = null, recipe = null, clock = { t: 0, period: 6, peak: 1, n: 0 };
 
     //--- UI ---------------------------------------------------------------------------------
     var ids = Object.keys(WT.bundle.recipes);
@@ -141,7 +154,8 @@
       var tb = el('layers'); tb.innerHTML = '';
       (recipe.layers || []).forEach(function(L, i){
         var tr = document.createElement('tr');
-        tr.innerHTML = '<td>' + L.id + '</td><td class="note">' + (L.noise || 'white') + ' · ' + (L.filter || 'bandpass') + ' ' + L.fc + '</td><td class="db" id="db' + i + '">—</td>' +
+        var what = L.events ? ('events · ' + L.events.kind + (L.events.trigger ? ' on crests' : ' ' + L.events.rate + '/s')) : ((L.noise || 'white') + ' · ' + (L.filter || 'bandpass') + ' ' + L.fc);
+        tr.innerHTML = '<td>' + L.id + '</td><td class="note">' + what + '</td><td class="db" id="db' + i + '">—</td>' +
           '<td><input type="checkbox" aria-label="mute ' + L.id + '"></td><td><input type="checkbox" aria-label="solo ' + L.id + '"></td>';
         var c = tr.querySelectorAll('input');
         c[0].onchange = function(){ L.mute = c[0].checked; };
@@ -150,7 +164,12 @@
       });
     }
     function cloneRecipe(id){ return JSON.parse(JSON.stringify(WT.bundle.recipes[id])); }
-    function setRecipe(id){ state.recipe = id; recipe = cloneRecipe(id); buildDrivers(); buildLayers(); if(state.playing) restart(); }
+    function setRecipe(id){
+      state.recipe = id; recipe = cloneRecipe(id);
+      var P = PRESETS[id] || {}; for(var k in P) state.drv[k] = P[k];
+      buildDrivers(); buildLayers(); syncRef();
+      if(state.playing) restart();
+    }
     function seg(id, key, fn){
       Array.prototype.forEach.call(el(id).querySelectorAll('button'), function(b){
         b.onclick = function(){
@@ -162,13 +181,16 @@
     seg('mode', 'mode', function(){ if(state.playing) restart(); });
     seg('pos', 'pos', function(){ if(state.playing && state.mode === 'bank') restart(); });
     el('recipe').onchange = function(){ setRecipe(el('recipe').value); };
-    el('vol').oninput = function(){ if(out) out.gain.value = +el('vol').value; };
+    el('vol').oninput = function(){ if(out && !el('agc').checked) out.gain.value = +el('vol').value; };
+    el('agc').onchange = function(){ if(out && !el('agc').checked){ agcDb = 0; out.gain.value = +el('vol').value; el('agcDb').textContent = ''; } };
+    var agcDb = 0;
     el('play').onclick = function(){ state.playing ? stop() : play(); };
 
     //--- audio ------------------------------------------------------------------------------
     function drivers(){
       var d = {}; for(var k in state.drv) d[k] = state.drv[k];
       if(el('autoS').checked) d.S = clock.peak * envelope();
+      d.Sn = clock.n;                                  //crests, the trigger crash/slap events fire on
       d.gain = 1;
       return d;
     }
@@ -213,21 +235,46 @@
       }
       rig = null;
     }
-    function restart(){ teardown(); return start().catch(fail); }
+    function restart(){ teardown(); if(state.ref){ startRef(); return Promise.resolve(); } return start().catch(fail); }
+    //THE REFERENCE: the recording itself, looped, through the same auto-level and spectrogram.
+    var refEl = null, refNode = null;
+    function syncRef(){
+      var url = REFS[state.recipe];
+      el('ref').disabled = !url;
+      el('ref').title = url ? 'play ' + decodeURIComponent(url.split('/').pop()) : 'no recording for this recipe';
+    }
+    function startRef(){
+      stopRef();
+      var url = REFS[state.recipe]; if(!url || !ctx) return;
+      refEl = new Audio(url); refEl.loop = true; refEl.crossOrigin = 'anonymous';
+      refNode = ctx.createMediaElementSource(refEl); refNode.connect(out);
+      //(An AbortError here is the previous recording being stopped mid-load: harmless.)
+      refEl.play().catch(function(e){ if(!e || e.name !== 'AbortError') fail(e); });
+    }
+    function stopRef(){
+      if(refEl){ try { refEl.pause(); } catch(e){} refEl = null; }
+      if(refNode){ try { refNode.disconnect(); } catch(e){} refNode = null; }
+    }
+    el('ref').onclick = function(){
+      state.ref = !state.ref; el('ref').classList.toggle('on', state.ref);
+      if(!state.playing) return;
+      if(state.ref){ teardown(); startRef(); } else { stopRef(); start().catch(fail); }
+    };
     function fail(e){ el('status').textContent = '⚠ ' + (e && e.message || e); console.error(e); }
     function play(){
       ensureCtx(); ctx.resume();
       state.playing = true; el('play').textContent = 'Stop'; el('play').classList.add('on');
+      if(state.ref){ startRef(); return Promise.resolve(); }
       return start().then(function(){ el('status').textContent = ''; }).catch(fail);
     }
-    function stop(){ teardown(); state.playing = false; el('play').textContent = 'Play'; el('play').classList.remove('on'); }
+    function stop(){ teardown(); stopRef(); state.playing = false; el('play').textContent = 'Play'; el('play').classList.remove('on'); }
 
     //Per frame: the wave clock, drivers, slots, the meters.
     var last = performance.now(), maxStep = 0, stepWin = 0, buf = null, fbuf = null;
     function frame(now){
       var dt = Math.min(0.1, (now - last) / 1000); last = now;
       clock.t += dt;
-      if(clock.t >= clock.period){ clock.t = 0; clock.period = state.drv.T * (0.75 + 0.5 * Math.random()); clock.peak = 0.55 + 0.45 * Math.random(); }
+      if(clock.t >= clock.period){ clock.t = 0; clock.n++; clock.period = state.drv.T * (0.75 + 0.5 * Math.random()); clock.peak = 0.55 + 0.45 * Math.random(); }
       if(rig && recipe){
         var d = drivers();
         if(rig.kind === 'node') rig.voice.update(d);
@@ -266,7 +313,16 @@
       var s = 0, st = 0;
       for(var i = 0; i < buf.length; i++){ s += buf[i] * buf[i]; if(i){ var j = Math.abs(buf[i] - buf[i - 1]); if(j > st) st = j; } }
       maxStep = Math.max(maxStep * 0.985, st); stepWin = st;
-      el('lvl').textContent = (10 * Math.log10(s / buf.length + 1e-12)).toFixed(1) + ' dBFS';
+      var lv = 10 * Math.log10(s / buf.length + 1e-12);
+      el('lvl').textContent = lv.toFixed(1) + ' dBFS';
+      //AUTO-LEVEL: a slow gain toward −20 dBFS, up to +60 dB (a trickle sits ~30 dB under a creek of
+      //the same area at the bench; in the world its event rate grows with the wet area around you).
+      if(el('agc').checked && state.playing && lv > -100){
+        var want = Math.max(-20, Math.min(60, agcDb + (-20 - lv)));
+        agcDb += (want - agcDb) * 0.03;
+        out.gain.value = +el('vol').value * Math.pow(10, agcDb / 20);
+        el('agcDb').textContent = (agcDb >= 0 ? '+' : '') + agcDb.toFixed(0) + ' dB';
+      }
       el('step').textContent = maxStep.toFixed(3);
       //Scroll left 2 px, draw the new column on a LOG frequency axis (40 Hz … 20 kHz).
       var W = cv.width, H = cv.height;

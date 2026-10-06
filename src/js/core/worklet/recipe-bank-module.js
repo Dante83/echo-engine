@@ -41,7 +41,7 @@ Echo.core.worklet.recipeBankModule = function(G){
   var TAU_LAYER = 0.08, TAU_RATE = 0.25, TAU_SLOT = 0.02;
   var HEADER = 10, PER_LAYER = 7;
   var COLOURS = { white: 0, pink: 1, brown: 2, blue: 3 };
-  var TYPES = { lowpass: 0, highpass: 1, bandpass: 2 };
+  var TYPES = { lowpass: 0, highpass: 1, bandpass: 2, none: 3 };
 
   function gauss(){
     var u = 1 - Math.random(), v = Math.random();
@@ -109,6 +109,7 @@ Echo.core.worklet.recipeBankModule = function(G){
 
   //--- biquad: the Web Audio spec's coefficients (normalised by a0) -----------------------
   function coeffs(c, type, f, Q, sr){
+    if(type === 3){ c.b0 = 1; c.b1 = c.b2 = c.a1 = c.a2 = 0; return; }   //'none': a wire (clip layers)
     var nyq = sr / 2;
     if(!(f > 0)) f = 1;
     if(f >= nyq) f = nyq * 0.999;
@@ -142,11 +143,88 @@ Echo.core.worklet.recipeBankModule = function(G){
 
   function newBiq(){ return { b0: 1, b1: 0, b2: 0, a1: 0, a2: 0, x1: 0, x2: 0, y1: 0, y2: 0 }; }
 
+  //What about a layer needs a NEW layer object to change (everything else glides).
+  function specSig(s){
+    return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter +
+           (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : '');
+  }
+
+  //=== CLIPS: recorded water, as a grain walk ================================================
+  //
+  //WHY (round 9, Dante): synthesis matched every statistic of the recordings and still sounded like
+  //"boiling grease" and "BAM BAM BAM". So a layer may play a REAL RECORDING instead of a noise table.
+  //It is read as echo's GrainGraph walk: ~120 ms grains, half-overlapped under an EQUAL-POWER (sine)
+  //window, each next grain drawn among those that sound like what follows the current one — the
+  //clip's own sound, never an audible loop. Ported from core/texture/GrainGraph.next(): weighted draw
+  //over the neighbours, never the grain we are on, a uniform jump at a dead end.
+  //
+  //A clip arrives ONCE per context ('clip' message, from RecipeBank), its RMS already normalised to a
+  //noise carrier's (0.25) so a layer's `level` means the same for both. Until it lands the layer is
+  //silent (RecipeBank plays the recipe's fallback layers meanwhile).
+  function grainNext(C, cur){
+    var n = C.count, k = C.k;
+    if(cur < 0) return (Math.random() * n) | 0;
+    var base = cur * k, total = 0, i, idx;
+    for(i = 0; i < k; i++){ idx = C.nb[base + i]; if(idx >= 0 && idx < n && idx !== cur) total += C.wt ? (C.wt[base + i] || 0) : 1; }
+    if(total <= 0){ var r = (Math.random() * (n - 1)) | 0; return r >= cur ? r + 1 : r; }
+    var pick = Math.random() * total;
+    for(i = 0; i < k; i++){
+      idx = C.nb[base + i];
+      if(idx < 0 || idx >= n || idx === cur) continue;
+      pick -= C.wt ? (C.wt[base + i] || 0) : 1;
+      if(pick <= 0) return idx;
+    }
+    for(i = k - 1; i >= 0; i--){ idx = C.nb[base + i]; if(idx >= 0 && idx < n && idx !== cur) return idx; }
+    return cur;
+  }
+
+  //=== EVENTS: bubbles and plunges ==========================================================
+  //
+  //WHY. Water sound is BUBBLES (and bigger cavities) ringing as they are made, at a DENSITY set
+  //by the flow. Recordings (breakwater/fit/targets.json): a trickle is separate events in every
+  //band (kurtosis 24–216, 10–15 a second); a creek has FUSED into noise below 2 kHz (kurtosis
+  //≈ 3.3) with only its smallest bubbles still popping out on top (12.8 at 8 kHz); rivers,
+  //rapids and falls are fused throughout. Filtered noise is the dense limit; this is the sparse
+  //end, and the same recipe moves between them as its rate rises (Dante's question, answered:
+  //"the water moves so fast we can no longer distinguish the events").
+  //
+  //A BUBBLE (van den Doel 2005, "Physically-based models for liquid sounds"): a damped sine at
+  //the Minnaert frequency f0 ≈ 3/r (r in m: 3 mm → 1 kHz, 0.5 mm → 6 kHz), damping
+  //d = 0.13·f0 + 0.0072·f0^1.5 per second, rising in pitch as it rises: f(t) = f0·(1 + ξ·d·t).
+  //Radii are drawn from p(r) ∝ r^−β between rMin and rMax (more small bubbles than big).
+  //Each event carries the same ENERGY per unit amp whatever its size, scaled so the layer's
+  //RMS is amp × 0.25 (a noise layer's carrier RMS) at 100 events/s; power ∝ rate.
+  //
+  //A PLUNGE (Dante: "like a bucket of water"): a cavity collapsing — a low damped tone whose
+  //pitch DROPS (fPlunge … × (1 − drop)) — with a splash on top: a short burst of band-limited
+  //noise rising and decaying with it (in the surf recording the highs rise 12 dB WITH the low),
+  //and optionally a swarm of small bubbles after it.
+  //
+  //WHEN. Poisson at the layer's target rate (drivers: flow, depth, drop, …) and/or on a
+  //TRIGGER: the target's trigger counter goes up (WaterLayer counts surge crests), one event
+  //fires. Surf crashes when a-water's drawn wave breaks; a lake laps when its lap does.
+  //
+  //COST. A bubble is a two-pole resonator recursion (3 multiplies a sample); the chirp retunes it
+  //every 32 samples. `maxLive` caps concurrent bubbles per layer: past it the oldest is dropped,
+  //which is exactly where the noise layers (fused) carry the sound anyway.
+  var EV_RETUNE = 32;
+  function bubbleD(f0){ return 0.13 * f0 + 0.0072 * Math.pow(f0, 1.5); }
+  function drawRadius(ev, scale){
+    //Inverse CDF of r^−β on [rMin, rMax] (β ≠ 1).
+    var b = ev.sizeExp > 0 ? ev.sizeExp : 2, a = 1 - b, lo = Math.pow(ev.rMin, a), hi = Math.pow(ev.rMax, a);
+    return Math.pow(lo + (hi - lo) * Math.random(), 1 / a) / (scale > 0 ? scale : 1);
+  }
+
   //spec: { colour, sharp (0..10, or -1 = no flutter), wob (bool), filter }
   Bank.prototype._layer = function(spec, old){
     var c = COLOURS[spec.colour] !== undefined ? COLOURS[spec.colour] : 0;
+    if(spec.kind === 'bubbles' || spec.kind === 'plunge'){
+      return { sig: specSig(spec), kind: spec.kind, ev: spec.ev || {}, live: [], nextT: Math.random() * 0.2, trig: null,
+               noise: this.carrier(0), amp: 0, tAmp: 0, fc: 1, tFc: 1, rate: 0, tRate: 0, tTrig: 0, fresh: true };
+    }
     var L = {
-      sig: spec.colour + '|' + spec.sharp + '|' + (spec.wob ? 'w' : '-') + '|' + spec.filter,
+      clip: spec.clip || null, gA: null, gB: null, gCur: -1, gPhase: 0, rateC: 1,
+      sig: specSig(spec),
       car: this.carrier(c), pos: Math.random() * this.sr * CARRIER_SEC,
       step: 0.97 + Math.random() * 0.06,
       mod: spec.sharp >= 0 ? this.modulator(spec.sharp | 0) : null, mpos: Math.random() * MOD_SR * MOD_SEC,
@@ -188,6 +266,15 @@ Echo.core.worklet.recipeBankModule = function(G){
       if(V){ V.dying = true; V.tGain = 0; if(m.fade > 0){ V.fade = m.fade; V.fadeLeft = m.fade; } }
     } else if(m.t === 'p'){
       this._params(m.buf);
+    } else if(m.t === 'clip'){
+      //{ name, pcm Float32Array (RMS-normalised), grainN, hopN (samples at this rate), count, k, nb Int16Array, wt Uint8Array }
+      this.clips = this.clips || {};
+      var w = new Float32Array(m.grainN);
+      //EQUAL-POWER grain window (sine = √periodic-Hann: w_A² + w_B² = 1 at hop N/2). The walk joins
+      //grains from DIFFERENT places, which are uncorrelated, so power — not amplitude — must be kept
+      //constant across each overlap; a Hann (amplitude-complementary) window lost ~1.25 dB there.
+      for(i = 0; i < m.grainN; i++) w[i] = Math.sin(Math.PI * i / m.grainN);
+      this.clips[m.name] = { pcm: m.pcm, grainN: m.grainN, hopN: m.hopN, count: m.count, k: m.k, nb: m.nb, wt: m.wt, win: w };
     } else if(m.t === 'clear'){
       this.voices.clear();
     } else if(m.t === 'stop'){
@@ -197,12 +284,23 @@ Echo.core.worklet.recipeBankModule = function(G){
     }
   };
 
+  //FLUTTER GROUPS. Layers naming the same `group` swell TOGETHER: they start their modulators at
+  //one shared position, and with the same table (sharpness) and rate they read the identical
+  //stream. A waterfall swells across its whole spectrum at once (recording: envelope correlation
+  //0.36 between octaves), where independent layers made a flat, "small" wash (0.0).
   Bank.prototype._setLayers = function(V, specs){
-    var out = [];
+    var out = [], groups = V.groups || (V.groups = {});
     for(var i = 0; i < specs.length; i++){
       var s = specs[i], have = V.layers[i];
-      var sig = s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter;
-      out.push(have && have.sig === sig ? have : this._layer(s, have));
+      if(have && have.sig === specSig(s)){ out.push(have); continue; }
+      var L = this._layer(s, have);
+      if(s.group && L.mod){
+        if(groups[s.group] === undefined) groups[s.group] = Math.random() * MOD_SR * MOD_SEC;
+        L.mpos = groups[s.group];
+        for(var j = 0; j < out.length; j++) if(out[j].group === s.group && out[j].mod){ L.mpos = out[j].mpos; break; }
+        L.group = s.group;
+      }
+      out.push(L);
     }
     V.layers = out;
   };
@@ -238,8 +336,16 @@ Echo.core.worklet.recipeBankModule = function(G){
         var p = o + HEADER;
         for(var l = 0; l < nl && l < V.layers.length; l++, p += PER_LAYER){
           var L = V.layers[l];
+          if(L.ev){
+            //Event layer: amp, fc (here a PITCH SCALE: target fc / the layer's own fc), rate
+            //(events/s), trigger counter.
+            L.tAmp = b[p]; L.tFc = b[p + 1]; L.tRate = b[p + 4]; L.tTrig = b[p + 6];
+            if(L.fresh){ L.amp = L.tAmp; L.fc = L.tFc; L.rate = L.tRate; L.trig = L.tTrig; L.fresh = false; }
+            continue;
+          }
           L.tAmp = b[p]; L.tFc = b[p + 1]; L.tQ = b[p + 2]; L.tMAmp = b[p + 3];
           L.tRate = b[p + 4]; L.tCents = b[p + 5]; L.tWRate = b[p + 6];
+          if(L.clip){ L.tRateC = b[p + 6] > 0 ? b[p + 6] : 1; if(L.fresh) L.rateC = L.tRateC; }
           if(L.fresh){ L.fc = L.tFc; L.q = L.tQ; L.rate = L.tRate; L.cents = L.tCents; L.wRate = L.tWRate; L.fresh = false; }
         }
       }
@@ -273,6 +379,7 @@ Echo.core.worklet.recipeBankModule = function(G){
       //--- layers ---
       for(l = 0; l < V.layers.length; l++){
         var L = V.layers[l];
+        if(L.ev){ self._events(L, buf, n, kL); continue; }
         var a0 = L.amp, m0 = L.mAmp;
         L.amp += (L.tAmp - L.amp) * kL; L.mAmp += (L.tMAmp - L.mAmp) * kL;
         L.fc += (L.tFc - L.fc) * kL; L.q += (L.tQ - L.q) * kL; L.cents += (L.tCents - L.cents) * kL;
@@ -287,13 +394,20 @@ Echo.core.worklet.recipeBankModule = function(G){
         }
         var f = L.fc * Math.pow(2, det / 1200);
         if(Math.abs(f - L.cfc) > 1e-3 * L.cfc || L.q !== L.cq){ coeffs(L.bq, L.type, f, L.q, sr); L.cfc = f; L.cq = L.q; }
-        var car = L.car, cl = car.length, pos = L.pos, step = L.step, bq = L.bq;
+        //Source: a CLIP's grain walk (filled into this.clipBuf for the block), else the noise carrier.
+        var C = L.clip && self.clips ? self.clips[L.clip] : null, cb = null;
+        if(L.clip){
+          if(!C) continue;                                   //not loaded yet: silent (fallback layers cover it)
+          cb = self._clipBlock(L, C, n);
+        }
+        var car = L.car, cl = car ? car.length : 1, pos = L.pos, step = L.step, bq = L.bq;
         var mod = L.mod, ml = mod ? mod.length : 0, mpos = L.mpos, mstep = modStep0 * L.rate;
         var da = (L.amp - a0) / n, dm = (L.mAmp - m0) / n, a = a0, mm = m0;
         var b0 = bq.b0, b1 = bq.b1, b2 = bq.b2, A1 = bq.a1, A2 = bq.a2, x1 = bq.x1, x2 = bq.x2, y1 = bq.y1, y2 = bq.y2;
         for(j = 0; j < n; j++){
-          var ci = pos | 0, x = car[ci] + (car[ci + 1 < cl ? ci + 1 : 0] - car[ci]) * (pos - ci);
-          pos += step; if(pos >= cl) pos -= cl;
+          var x;
+          if(cb) x = cb[j];
+          else { var ci = pos | 0; x = car[ci] + (car[ci + 1 < cl ? ci + 1 : 0] - car[ci]) * (pos - ci); pos += step; if(pos >= cl) pos -= cl; }
           var y = b0 * x + b1 * x1 + b2 * x2 - A1 * y1 - A2 * y2;
           x2 = x1; x1 = x; y2 = y1; y1 = y;
           a += da; mm += dm;
@@ -355,6 +469,140 @@ Echo.core.worklet.recipeBankModule = function(G){
       }
     });
     if(dead) for(var d = 0; d < dead.length; d++) this.voices.delete(dead[d]);
+  };
+
+  //Spawn and render one event layer's events into `buf` (accumulating).
+  Bank.prototype._events = function(L, buf, n, kL){
+    var sr = this.sr, ev = L.ev, i, j;
+    L.amp += (L.tAmp - L.amp) * kL; L.fc += (L.tFc - L.fc) * kL; L.rate += (L.tRate - L.rate) * kL;
+    var amp = L.amp, scale = L.fc > 0 ? L.fc : 1;
+    //--- spawn: Poisson arrivals across this block, plus one per trigger step ---
+    var starts = this._starts || (this._starts = []); starts.length = 0;
+    if(L.rate > 1e-3 && amp > 1e-7){
+      while(L.nextT < n / sr){ starts.push(Math.max(0, Math.floor(L.nextT * sr))); L.nextT += -Math.log(1 - Math.random()) / L.rate; }
+    } else if(L.nextT < n / sr) L.nextT = n / sr + Math.random() * 0.1;
+    L.nextT -= n / sr;
+    if(L.trig === null) L.trig = L.tTrig;
+    var steps = Math.min(4, Math.max(0, Math.round(L.tTrig - L.trig)));
+    for(i = 0; i < steps; i++) starts.push(0);
+    L.trig = L.tTrig;
+    var maxLive = ev.maxLive > 0 ? ev.maxLive : 48;
+    for(i = 0; i < starts.length && amp > 1e-7; i++){
+      if(L.kind === 'bubbles') this._bubble(L, drawRadius(ev, scale), amp * (ev.gain || 1), starts[i], ev);
+      else this._plunge(L, amp, scale, starts[i], ev);
+      while(L.live.length > maxLive) L.live.shift();
+    }
+    //--- render ---
+    var live = L.live, keep = 0;
+    for(i = 0; i < live.length; i++){
+      var e = live[i];
+      if(e.at >= n){ e.at -= n; live[keep++] = e; continue; }   //not started yet (a delayed swarm bubble)
+      if(e.type === 0){                                    //a resonator: bubble or plunge thump
+        var y1 = e.y1, y2 = e.y2, c1 = e.c1, c2 = e.c2, t = e.t;
+        for(j = e.at; j < n; j++){
+          var y = c1 * y1 - c2 * y2; y2 = y1; y1 = y;
+          buf[j] += y2;
+          if(++t % EV_RETUNE === 0){
+            //Chirp: retune ω, keep ρ; scale the state so amplitude stays continuous.
+            var f = e.f0 * (1 + e.sl * t / sr); if(f < 20) f = 20; if(f > sr * 0.45) f = sr * 0.45;
+            c1 = 2 * e.rho * Math.cos(2 * Math.PI * f / sr);
+          }
+        }
+        e.y1 = y1; e.y2 = y2; e.c1 = c1; e.t = t; e.at = 0;
+        if(Math.abs(y1) + Math.abs(y2) > e.floor || t < e.minT) live[keep++] = e;
+      } else {                                             //a splash: noise burst through a bandpass
+        var car = e.car || L.noise, cl = car.length, pos = e.pos, bq = e.bq, env1 = e.e1, env2 = e.e2, kd = e.kd, ka = e.ka, A = e.A;
+        for(j = e.at; j < n; j++){
+          var x = car[pos | 0]; pos += 1; if(pos >= cl) pos -= cl;
+          var yy = bq.b0 * x + bq.b1 * bq.x1 + bq.b2 * bq.x2 - bq.a1 * bq.y1 - bq.a2 * bq.y2;
+          bq.x2 = bq.x1; bq.x1 = x; bq.y2 = bq.y1; bq.y1 = yy;
+          env1 *= kd; env2 *= ka;
+          buf[j] += yy * A * (env1 - env2);
+        }
+        e.pos = pos; e.e1 = env1; e.e2 = env2; e.at = 0;
+        if(env1 > 1e-4) live[keep++] = e;
+      }
+    }
+    live.length = keep;
+  };
+
+  //One block of a clip layer's grain walk into a scratch buffer: two half-overlapped Hann grains,
+  //each reading the clip at the layer's playback rate; a new grain starts every hop.
+  Bank.prototype._clipBlock = function(L, C, n){
+    var out = L.cbuf && L.cbuf.length >= n ? L.cbuf : (L.cbuf = new Float32Array(Math.max(n, 128)));
+    var N = C.grainN, H = C.hopN, pcm = C.pcm, P = pcm.length, win = C.win;
+    L.rateC += ((L.tRateC || 1) - L.rateC) * 0.05;
+    var r = L.rateC > 0.25 ? (L.rateC < 4 ? L.rateC : 4) : 0.25;
+    if(!L.gA){
+      L.gCur = grainNext(C, -1);
+      L.gA = { pos: L.gCur * C.hopN, t: 0 };
+      L.gB = { pos: grainNext(C, L.gCur) * C.hopN, t: H };         //the second grain is half way in
+      L.gPhase = 0;
+    }
+    for(var j = 0; j < n; j++){
+      var y = 0, g;
+      for(var q = 0; q < 2; q++){
+        g = q ? L.gB : L.gA;
+        if(g.t < N){
+          var ip = g.pos | 0, fr = g.pos - ip, a = pcm[ip < P ? ip : P - 1], b2 = pcm[ip + 1 < P ? ip + 1 : P - 1];
+          y += (a + (b2 - a) * fr) * win[g.t];
+          g.pos += r; g.t++;
+        }
+      }
+      out[j] = y;
+      if(++L.gPhase >= H){
+        //Hop: the grain that has finished restarts as the NEXT grain of the walk.
+        L.gPhase = 0;
+        L.gCur = grainNext(C, L.gCur);
+        g = L.gA.t >= N ? L.gA : L.gB;
+        g.pos = L.gCur * C.hopN; g.t = 0;
+        if(g.pos + N * r >= P) g.pos = Math.max(0, P - 1 - N * r);
+      }
+    }
+    return out;
+  };
+
+  //A resonator event: amplitude A·ρ^n·sin(ω n), started at sample `at` of this block.
+  function resonator(sr, f0, d, A, slope, at){
+    var rho = Math.exp(-d / sr), w = 2 * Math.PI * f0 / sr;
+    return { type: 0, f0: f0, sl: slope, rho: rho, c1: 2 * rho * Math.cos(w), c2: rho * rho,
+             y1: A * rho * Math.sin(w), y2: 0, t: 0, at: at, floor: Math.abs(A) * 1e-3, minT: 64 };
+  }
+  Bank.prototype._bubble = function(L, r, amp, at, ev){
+    var f0 = 3 / r, d = bubbleD(f0) * (ev.decay > 0 ? ev.decay : 1);
+    if(f0 > this.sr * 0.45) return;
+    //Same energy per unit amp whatever the size: RMS = amp·0.25 at 100 events/s (header).
+    L.live.push(resonator(this.sr, f0, d, amp * 0.05 * Math.sqrt(d), (ev.chirp == null ? 0.1 : ev.chirp) * d, at));
+  };
+  Bank.prototype._plunge = function(L, amp, scale, at, ev){
+    var sr = this.sr, size = 0.6 + 0.8 * Math.random();
+    //The cavity: a low tone that falls in pitch as it collapses.
+    var f0 = (ev.fPlunge || 120) * scale / size, tau = (ev.thumpSec || 0.25) * size;
+    var drop = ev.drop == null ? 0.35 : ev.drop;
+    //Peak ≈ amp (a plunge is one loud event, not a density); pitch falls by `drop` over τ.
+    var d = 1 / tau, A = amp * (ev.thump == null ? 1 : ev.thump) * size;
+    if(A > 0) L.live.push(resonator(sr, f0, d, A, -drop / tau, at));
+    //NOISE BURSTS: `bursts: [{ colour, filter, fc, q, attackSec, sec, mix }]` — e.g. a surf crash is a
+    //brown low RUMBLE and a pink CRASH, both noise (round 8: a tonal thump under a white splash
+    //sounded like "little drums with hisses at the end"). Without `bursts`, the classic single
+    //splash: white, bandpassed, 4 ms attack.
+    var bursts = ev.bursts || [{ colour: 'white', filter: 'bandpass', fc: ev.splashFc || 1500, q: ev.splashQ || 0.8,
+                                 attackSec: 0.004, sec: ev.splashSec || 0.18, mix: ev.splash == null ? 0.7 : ev.splash }];
+    for(var bi = 0; bi < bursts.length; bi++){
+      var B = bursts[bi]; if(!(B.mix > 0)) continue;
+      var bq = newBiq(), car = this.carrier(COLOURS[B.colour] !== undefined ? COLOURS[B.colour] : 0);
+      coeffs(bq, TYPES[B.filter] !== undefined ? TYPES[B.filter] : 2, (B.fc || 1500) * scale, B.q || 0.8, sr);
+      var ss = (B.sec || 0.2) * size, att = Math.max(0.001, B.attackSec || 0.004);
+      L.live.push({ type: 1, bq: bq, car: car, pos: Math.random() * (car.length - 1), A: amp * B.mix * size * 2.5,
+                    e1: 1, e2: 1, kd: Math.exp(-1 / (ss * sr)), ka: Math.exp(-1 / (att * sr)), at: at });
+    }
+    //The swarm: small bubbles bursting out over the splash.
+    var nSw = ev.swarm | 0;
+    for(var i = 0; i < nSw; i++){
+      var sAt = at + Math.floor(Math.random() * sr * 0.15);   //scattered over 150 ms (events may start late)
+      this._bubble(L, drawRadius({ rMin: ev.swarmRMin || 0.0008, rMax: ev.swarmRMax || 0.004, sizeExp: 2.5 }, scale),
+                   amp * (ev.swarmGain == null ? 0.5 : ev.swarmGain), sAt, ev);
+    }
   };
 
   Bank.HEADER = HEADER;

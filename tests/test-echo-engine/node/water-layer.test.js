@@ -123,7 +123,9 @@ test('WaterRecipe: deeper water sings lower', () => {
 
 test('WaterRecipe: a trickle is quiet, high, and has no low end', () => {
   const t = bands('trickle', { d: 0.02, v: 0.5, A: 200 }), c = bands('creek', { d: 0.25, v: 1.2, A: 200 });
-  eq(t.lo, 0, 'no low end at all');
+  //Round 7: the trickle recording does carry a little low-mid (250 Hz −24 dB, 500 Hz −13 dB), so the
+  //fitted trickle has a quiet 'under' layer — "no low end AT ALL" was a seed's rule, not the water's.
+  ok(t.lo < 0.1 * t.hi, 'low end far under the top (' + t.lo.toExponential(1) + ' vs ' + t.hi.toExponential(1) + ')');
   ok(t.hi > 0, 'some top');
   const R = WT.recipeFor('trickle'), C = WT.recipeFor('creek');
   ok(WT.totalAmp(R, { d: 0.02, v: 0.5, A: 200 }) < 0.25 * WT.totalAmp(C, { d: 0.25, v: 1.2, A: 200 }), 'well under a creek of the same area');
@@ -350,6 +352,7 @@ test('surf surge follows a-water\'s foam at the beach (getSurfAt), seaward of th
   ok(asked.length >= 2 && asked.every(a => a.x > 20 && a.depth > 0 && Math.abs(a.x - 20 - a.dist) < 1e-9), 'probed seaward, with depth and shore distance');
   foam = 0.05; r.water.tick(0.016);
   approx(r.water.entries['s:2:0'].desc.drivers.S, 0.05, 1e-9, 'and drains with it');
+  //(Round 9 rollback: the saved surf's crash is a noise layer on the surge again, not a plunge event.)
   const R = WT.recipeFor('surf'), crash = R.layers.find(l => l.id === 'crash');
   const d = r.water.entries['s:2:0'].desc.drivers;
   const lo = WT.ampOf(crash, R, d, WT.bundle); d.S = 1;
@@ -369,6 +372,27 @@ test('without a-water the surge is a clock: waves come and go at about the perio
   ok(peaks >= 7 && peaks <= 14, peaks + ' waves in a minute at Tp 6 s');
   ok(max > 0.5 && min < 0.1, 'crests and troughs (' + min.toFixed(2) + '…' + max.toFixed(2) + ')');
 });
+//CRESTS — what surf's crash and a lake's slap fire on (event trigger 'Sn').
+test('crests: the wave clock counts one per wave', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  r.water.setSeaState({ valid: true, Hs: 1, Tp: 4, dirX: -1, dirZ: 0 });
+  r.water.setSources([surf()]);
+  for(let i = 0; i < 60 * 40; i++) r.water.tick(1 / 60);              //40 s
+  const rec = r.water.entries['s:2:0'];
+  eq(rec.desc.drivers.Sn, rec.surge.waveN, 'one crest per wave');
+  ok(rec.desc.drivers.Sn >= 7 && rec.desc.drivers.Sn <= 14, rec.desc.drivers.Sn + ' crests in 40 s at Tp 4');
+});
+test('crests: a-water\'s ragged foam counts once per bump (hysteresis), not once per wiggle', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  let t = 0;
+  r.water.heightAt = (x, z) => -0.05 * (x - 20);
+  //Five bumps, each with a fast 20 Hz wiggle riding on it.
+  r.water.surfAt = (x, z, depth, dist, nx, nz, o) => { o.valid = true; const ph = t % 2; o.foam = (ph < 0.5 ? Math.sin(Math.PI * ph / 0.5) : 0) * (0.8 + 0.2 * Math.sin(2 * Math.PI * 20 * t)); return o; };
+  r.water.setSources([surf({ y: 0 })]);
+  for(let i = 0; i < 60 * 10; i++){ t = i / 60; r.water.tick(1 / 60); }
+  eq(r.water.entries['s:2:0'].desc.drivers.Sn, 5);
+});
+
 test('lake lap: chop from wind × fetch; a bigger lake and a stronger wind lap harder', () => {
   const r = rig(new OfflineAudioContext(2, SR, SR));
   const lap = (k, fetch) => ({ key: k, cls: 'lap', tier: 'near', x: 3, y: 10, z: 0, gain: 1, A: 20, nx: 1, nz: 0, fetch });
