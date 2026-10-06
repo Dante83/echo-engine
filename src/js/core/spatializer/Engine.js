@@ -43,6 +43,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     //read the slot as inactive, so freeing on "inactive" alone would kill every fresh
     //voice. Until a voice's slot has been SEEN active once, give it this long to live.
     this.spawnGraceSec = opts.spawnGraceSec == null ? 0.25 : opts.spawnGraceSec;
+    //THE RECIPE BANK (spatializer/RecipeBank): every wind/water 'recipe' texture renders in one
+    //AudioWorklet at ~1/16 the cost of a node-graph voice, so `bankVoices` (256) of them fit where
+    //the pool's `maxVoices` buys ~30. The pool keeps buffers, streams, grain and stat textures.
+    //opts.bank === false (or no AudioWorklet) keeps the old node path for everything.
+    this.bank = (opts.bank !== false && S.RecipeBank && S.RecipeBank.supported(ctx))
+      ? new S.RecipeBank(ctx, this.buses, { voices: opts.bankVoices, direct: opts.bankDirect, moduleUrl: opts.bankModuleUrl })
+      : null;
 
     //Default listener at origin facing -z, +y up (Web Audio convention).
     this.setListener({ x: 0, y: 0, z: 0 }, { fx: 0, fy: 0, fz: -1, ux: 0, uy: 1, uz: 0 });
@@ -75,6 +82,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   //resynthesis). One voice per cloud, however many grains it is internally — see
   //SourceVoice.playTexture.
   Engine.prototype.spawnTexture = function(sourceId, desc, opts){
+    //Recipes go to the bank once it is up. While its module is still loading the spawn is
+    //PENDING (null): the adapter retries next frame, so nothing starts as a node voice only to
+    //be migrated a second later.
+    if(desc && desc.kind === 'recipe' && this.bank && !this.bank.failed){
+      if(this.pool.get(sourceId)) this.pool.free(sourceId);
+      return this.bank.ready ? this.bank.add(sourceId, desc) : null;
+    }
     var v = this.pool.allocate(sourceId);
     if(!v) return null;
     v.playTexture(desc, opts || {});
@@ -94,6 +108,11 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     for(var i = 0; i < numSources; i++){
       var base = i * fps;
       var active = (floats[base + flagIdx] | 0) & FLAG_ACTIVE;
+      if(this.bank && this.bank.has(i)){
+        if(active) this.bank.applySlot(i, floats, base);
+        else if(this.bank.stale(i, this.spawnGraceSec)) this.bank.remove(i);
+        continue;
+      }
       var v = this.pool.get(i);
       if(active){
         if(v){ v._confirmed = true; v.applySlot(floats, base); }
@@ -111,6 +130,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   //Advance every voice currently running an endless texture. Cheap when none are: the pool
   //is a couple of dozen entries and the check is a null test.
   Engine.prototype.pumpTextures = function(){
+    if(this.bank) this.bank.pump();
     var voices = this.pool.voices;
     for(var i = 0; i < voices.length; i++){
       if(voices[i]._texture) voices[i].pumpTexture();
@@ -157,8 +177,18 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return this;
   };
 
-  Engine.prototype.free = function(sourceId, fadeSec){ this.pool.free(sourceId, fadeSec); return this; };
+  Engine.prototype.free = function(sourceId, fadeSec){
+    if(this.bank && this.bank.has(sourceId)) this.bank.remove(sourceId, fadeSec);
+    this.pool.free(sourceId, fadeSec);
+    return this;
+  };
+  //Is anything sounding for this source — a pool voice or a bank record? (A virtual bank record
+  //counts: it is alive and will be rendered when it is loud enough.)
+  Engine.prototype.hasVoice = function(sourceId){
+    return !!(this.pool.get(sourceId) || (this.bank && this.bank.has(sourceId)));
+  };
   Engine.prototype.freeAll = function(){
+    if(this.bank) this.bank.clear();
     for(var i = 0; i < this.pool.voices.length; i++){
       var v = this.pool.voices[i];
       if(v.sourceId !== -1) this.pool.free(v.sourceId);

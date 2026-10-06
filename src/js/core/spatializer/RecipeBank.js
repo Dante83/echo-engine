@@ -1,0 +1,344 @@
+//spatializer/RecipeBank — the main-thread half of the recipe worklet (core/worklet/recipe-bank-
+//module): an ORDER OF MAGNITUDE more wind and water voices than the node graph can afford.
+//
+//THE BUDGET, measured (see the module's header): a RecipeVoice costs ~2.3 % of an audio core,
+//the same DSP in the worklet ~0.14 %. So every 'recipe' texture the Engine is asked to spawn
+//comes here instead of to the VoicePool, and:
+//
+//  RECORDS     every recipe source is a cheap record (its descriptor, its last resolved slot).
+//              There is no cap on records beyond the adapter's source ids.
+//  VIRTUAL     each pump the records are ranked by resolved gain and only the loudest `voices`
+//              (default 256) are RENDERED; the rest are virtual — alive, silent, free — and come
+//              back when they are loud enough. A rendered voice ranks at +6 dB (hysteresis), so
+//              two near-equal sources do not trade places every frame.
+//  DIRECT      of the rendered, the loudest `direct` (default 12) non-head voices each get a
+//              real HRTF panner that follows them (elevation and all); everyone else is panned
+//              into a ring of `buses` (16) world-fixed HRTF panners. A voice crossfades between
+//              the two, and a direct output is not handed to a new voice until the old one has
+//              faded off it.
+//  HEAD        head-locked voices (at the listener) go to a centred stereo bus.
+//
+//THE FRAME. Positions arrive listener-local in WORLD axes (Emitter: listener at the origin; the
+//AudioListener carries the head's orientation). So the bus panners sit at fixed world
+//directions around the origin and never move, and HRTF still renders them relative to the head.
+//
+//Parameters cross to the worklet as ONE packed Float32Array per pump (≤ 30 Hz; the worklet
+//smooths everything). Layer targets come from the recipe's own model (WindRecipe / WaterRecipe
+//.targets) exactly as RecipeVoice.update computes them.
+//
+//Async by nature: addModule has to finish before anything renders. Until `ready`, Engine keeps
+//recipe spawns pending (returns null → the adapter retries), so nothing starts on the old path
+//and then has to migrate.
+
+Echo.core = Echo.core || {};
+Echo.core.spatializer = Echo.core.spatializer || {};
+
+(function(S){
+
+  var PUMP_SEC = 1 / 30;
+  var HYSTERESIS = 2;          //a rendered voice ranks at ×2 amplitude (+6 dB)
+  var MIN_GAIN = 1e-4;         //−80 dB: below this a record is not worth a voice
+  var DIRECT_RELEASE_SEC = 0.15;
+  var BUS_DIST_M = 10;
+  var HEAD_M = 0.5;
+  //A SWAP across the render line (virtual ↔ rendered) is a crossfade, not a cut: the voice that
+  //loses its place fades out over this, the one that gains it fades in over it. A source that
+  //actually leaves (Engine.free) keeps its own short release.
+  var SWAP_FADE_SEC = 0.4;
+
+  function num(v, d){ v = +v; return (v === v && v !== Infinity && v !== -Infinity) ? v : d; }
+
+  function signatureOf(L){
+    var f = L.flutter, w = L.wobble;
+    return {
+      colour: L.noise === 'pink' || L.noise === 'brown' || L.noise === 'blue' ? L.noise : 'white',
+      sharp: f && +f.depth > 0 ? Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10) : -1,
+      wob: !!(w && +w.cents > 0),
+      filter: L.filter || 'bandpass'
+    };
+  }
+  function sigKey(s){ return s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter; }
+
+  //opts: { voices, direct, buses, moduleUrl (else a Blob URL of the module), destinationBuses }
+  function RecipeBank(ctx, buses, opts){
+    opts = opts || {};
+    this.ctx = ctx;
+    this.buses = buses;
+    this.maxVoices = opts.voices > 0 ? opts.voices | 0 : 256;
+    //Direct panners: ~0.65 % of an audio core EACH (measured, Chrome and node alike: 128 voices at
+    //0 / 12 / 24 / 32 direct = 31 / 39 / 47 / 54 %). ⚠ Capped at 32: they share ONE worklet output
+    //and Web Audio allows at most 32 channels per output — asking for 48 throws in the
+    //AudioWorkletNode constructor and the whole bank falls back to node voices.
+    this.nDirect = Math.min(32, opts.direct >= 0 ? opts.direct | 0 : 24);
+    this.nBuses = opts.buses > 0 ? opts.buses | 0 : 16;
+    this.records = Object.create(null);   //sourceId → record
+    this.ready = false;
+    this.failed = null;
+    this.node = null;
+    this._lastPump = -Infinity;
+    this._pending = [];                    //structural messages for the next post
+    this._directOwner = [];                //direct slot → record (or null)
+    this._directFreeAt = [];               //direct slot → ctx time it may be reused
+    this._tgt = {};
+    var self = this;
+    this.whenReady = this._load(opts.moduleUrl).then(function(){ self._build(); self.ready = true; return self; },
+      function(e){ self.failed = e; console.warn('[echo] recipe bank unavailable, wind/water fall back to node voices:', e && e.message || e); return null; });
+  }
+
+  RecipeBank.supported = function(ctx){
+    return !!(ctx && ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined' && Echo.core.worklet && Echo.core.worklet.recipeBankModule);
+  };
+
+  RecipeBank.prototype._load = function(url){
+    var ctx = this.ctx;
+    if(!url){
+      var src = '(' + Echo.core.worklet.recipeBankModule.toString() + ')(globalThis);';
+      url = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+    }
+    //One module per context, however many banks ask.
+    if(!ctx.__echoBankModule) ctx.__echoBankModule = ctx.audioWorklet.addModule(url);
+    return ctx.__echoBankModule;
+  };
+
+  RecipeBank.prototype._build = function(){
+    var ctx = this.ctx, N = this.nBuses, K = this.nDirect, i;
+    var counts = [N, 1, 2];
+    if(K > 0) counts.push(K);
+    this.node = new AudioWorkletNode(ctx, 'echo-recipe-bank', {
+      numberOfInputs: 0, numberOfOutputs: counts.length, outputChannelCount: counts,
+      processorOptions: { buses: N, direct: K }
+    });
+    function panner(x, y, z){
+      var p = ctx.createPanner();
+      p.panningModel = 'HRTF'; p.distanceModel = 'inverse'; p.rolloffFactor = 0;
+      if(p.positionX){ p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z; }
+      else p.setPosition(x, y, z);
+      return p;
+    }
+    //Buses: azimuth k·2π/N, 0 = −Z (ahead at rest), clockwise toward +X — the same angle the
+    //pan law below uses.
+    var split = ctx.createChannelSplitter(N);
+    this.node.connect(split, 0);
+    this.busPanners = [];
+    for(i = 0; i < N; i++){
+      var az = i * 2 * Math.PI / N;
+      var p = panner(Math.sin(az) * BUS_DIST_M, 0, -Math.cos(az) * BUS_DIST_M);
+      split.connect(p, i);
+      p.connect(this.buses.master);
+      this.busPanners.push(p);
+    }
+    this.node.connect(this.buses.reverb, 1);
+    this.node.connect(this.buses.master, 2);
+    this.directPanners = [];
+    if(K > 0){
+      var ds = ctx.createChannelSplitter(K);
+      this.node.connect(ds, 3);
+      for(i = 0; i < K; i++){
+        var q = panner(0, 0, -1);
+        ds.connect(q, i);
+        q.connect(this.buses.master);
+        this.directPanners.push(q);
+        this._directOwner.push(null);
+        this._directFreeAt.push(0);
+      }
+    }
+  };
+
+  RecipeBank.prototype.has = function(id){ return !!this.records[id]; };
+
+  //Engine.spawnTexture for a 'recipe' descriptor. Returns the record, or null while loading.
+  RecipeBank.prototype.add = function(id, desc){
+    if(!this.ready) return null;
+    var TX = Echo.core.texture;
+    var model = desc.model ? TX[desc.model] : TX.WindRecipe;
+    if(!model || !desc.recipe) return null;
+    var r = this.records[id];
+    if(r) this._unrender(r, 0.04);
+    r = this.records[id] = { id: id, desc: desc, model: model, gain: 0, lpf: 22050, hpf: 10, send: 0,
+                             x: 0, y: 0, z: -1, head: false, dry: false, rendered: false, direct: -1,
+                             sigs: null, spawnedAt: this.ctx.currentTime, confirmed: false, _lastGain: 0 };
+    return r;
+  };
+
+  RecipeBank.prototype.applySlot = function(id, floats, base){
+    var r = this.records[id];
+    if(!r) return;
+    var F = Echo.core.thread.FIELD, T = Echo.core.thread;
+    r.confirmed = true;
+    r.gain = floats[base + F.gain]; r._lastGain = r.gain;
+    var lpf = floats[base + F.lpfCutoff], hpf = floats[base + F.hpfCutoff];
+    r.lpf = lpf > 40 ? (lpf < 22050 ? lpf : 22050) : 22050;
+    r.hpf = hpf > 10 ? (hpf < 22050 ? hpf : 22050) : 10;
+    r.send = floats[base + F.reverbSend] || 0;
+    r.x = floats[base + F.posX]; r.y = floats[base + F.posY]; r.z = floats[base + F.posZ];
+    r.dry = !!((floats[base + F.flags] | 0) & T.FLAG_DRY);
+    r.head = (r.x * r.x + r.y * r.y + r.z * r.z) < HEAD_M * HEAD_M;
+  };
+
+  RecipeBank.prototype.remove = function(id, fade){
+    var r = this.records[id];
+    if(!r) return;
+    this._unrender(r, fade);
+    delete this.records[id];
+  };
+
+  RecipeBank.prototype._unrender = function(r, fade){
+    if(!r.rendered) return;
+    r.rendered = false;
+    //Its direct output stays quarantined for the WHOLE fade: handed on sooner, the next owner's
+    //panner would jump to a new place while this voice is still fading out of it.
+    if(r.direct >= 0){ this._releaseDirect(r.direct, (fade || 0.04) + 0.05); r.direct = -1; }
+    this._pending.push({ t: 'del', id: r.id, fade: fade || 0.04 });
+  };
+
+  RecipeBank.prototype._releaseDirect = function(k, holdSec){
+    this._directOwner[k] = null;
+    this._directFreeAt[k] = this.ctx.currentTime + Math.max(DIRECT_RELEASE_SEC, holdSec || 0);
+  };
+
+  RecipeBank.prototype._layerSpecs = function(r){
+    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], key = '';
+    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i]); out.push(s); key += sigKey(s) + ';'; }
+    return { specs: out, key: key };
+  };
+
+  //Rank, (un)render, assign direct outputs, compute layer targets, post. Called by
+  //Engine.pumpTextures every frame; does its work at ≤ 30 Hz.
+  //`force` skips the 30 Hz gate (an offline render, whose clock does not move until it starts).
+  RecipeBank.prototype.pump = function(force){
+    if(!this.ready) return;
+    var now = this.ctx.currentTime;
+    if(!force && now - this._lastPump < PUMP_SEC && !this._pending.length) return;
+    this._lastPump = now;
+    var recs = [], id, r, i;
+    for(id in this.records){
+      r = this.records[id];
+      var sc = r.gain * (r.rendered ? HYSTERESIS : 1);
+      if(sc > MIN_GAIN) recs.push(r); else if(r.rendered) this._unrender(r, SWAP_FADE_SEC);
+      r._score = sc;
+    }
+    recs.sort(function(a, b){ return b._score - a._score; });
+    for(i = 0; i < recs.length; i++){
+      r = recs[i];
+      if(i < this.maxVoices){
+        var ls = this._layerSpecs(r);
+        if(!r.rendered){
+          //A brand-new source starts on the slot's own 20 ms ramp (like a node voice); one that
+          //was waiting virtually is promoted with a crossfade.
+          r.rendered = true; r.sigs = ls.key;
+          this._pending.push({ t: 'add', id: r.id, head: r.head, layers: ls.specs, fade: r.seen ? SWAP_FADE_SEC : 0 });
+        } else if(ls.key !== r.sigs){
+          r.sigs = ls.key;
+          this._pending.push({ t: 'layers', id: r.id, layers: ls.specs });
+        }
+      } else if(r.rendered) this._unrender(r, SWAP_FADE_SEC);
+    }
+    this._assignDirect(recs, now);
+    //Everything alive at this pump has been SEEN: from now on, rendering it is a promotion.
+    for(id in this.records) this.records[id].seen = true;
+
+    //Pack. Header per voice, then per layer.
+    var H = 10, P = 7, total = 1, rendered = [];
+    for(i = 0; i < recs.length && i < this.maxVoices; i++){
+      r = recs[i];
+      if(!r.rendered) continue;
+      rendered.push(r);
+      total += H + ((r.desc.recipe && r.desc.recipe.layers) || []).length * P;
+    }
+    var buf = new Float32Array(total), o = 1, N = this.nBuses, TAU2 = Math.PI * 2, t = this._tgt;
+    buf[0] = rendered.length;
+    for(i = 0; i < rendered.length; i++){
+      r = rendered[i];
+      var M = r.model, recipe = r.desc.recipe, L = recipe.layers || [], drv = r.desc.drivers || {};
+      var bundle = M.bundle, solo = M.soloing(recipe);
+      //Pan: equal power between the two nearest buses. Continuous across a bus boundary
+      //(wB → 1 there, and becomes the next pair's wA = 1), which the worklet relies on.
+      var az = Math.atan2(r.x, -r.z); if(az < 0) az += TAU2;
+      var u = az / (TAU2 / N), k = Math.floor(u) % N, fr = u - Math.floor(u);
+      buf[o] = r.id; buf[o + 1] = num(r.gain, 0); buf[o + 2] = r.lpf; buf[o + 3] = r.hpf; buf[o + 4] = num(r.send, 0);
+      buf[o + 5] = k; buf[o + 6] = Math.cos(fr * Math.PI / 2); buf[o + 7] = Math.sin(fr * Math.PI / 2);
+      buf[o + 8] = r.direct; buf[o + 9] = L.length;
+      var p = o + H;
+      for(var l = 0; l < L.length; l++, p += P){
+        M.targets(L[l], recipe, drv, bundle, solo, t);
+        buf[p] = num(t.amp, 0); buf[p + 1] = num(t.fc, 1000); buf[p + 2] = num(t.q, 0.7);
+        buf[p + 3] = num(t.amp, 0) * num(t.depth, 0); buf[p + 4] = num(t.rate, 1);
+        buf[p + 5] = num(t.cents, 0); buf[p + 6] = num(t.wobRate, 0.3);
+      }
+      o += H + L.length * P;
+    }
+    var batch = this._pending; this._pending = [];
+    batch.push({ t: 'p', buf: buf });
+    this.node.port.postMessage({ batch: batch }, [buf.buffer]);
+    this.renderedCount = rendered.length;
+    this.recordCount = recs.length;
+  };
+
+  RecipeBank.prototype._assignDirect = function(recs, now){
+    var K = this.nDirect;
+    if(!K) return;
+    //Rank for the direct outputs WITH HYSTERESIS, like the render line: a voice holding a
+    //direct panner ranks at ×2 (+6 dB). Without it two near-equal voices (sholes: a creek bin at
+    //−30.9 dB and a fall at −31.2) traded panners every pump.
+    var cand = [], want = [], i, r, k;
+    for(i = 0; i < recs.length; i++){
+      r = recs[i];
+      if(r.rendered && !r.head){ r._dScore = r.gain * (r.direct >= 0 ? HYSTERESIS : 1); cand.push(r); }
+    }
+    cand.sort(function(a, b){ return b._dScore - a._dScore; });
+    for(i = 0; i < cand.length && want.length < K; i++) want.push(cand[i]);
+    var keep = Object.create(null);
+    for(i = 0; i < want.length; i++) keep[want[i].id] = true;
+    for(k = 0; k < K; k++){
+      var own = this._directOwner[k];
+      if(own && (!keep[own.id] || !this.records[own.id] || !own.rendered)){ own.direct = -1; this._releaseDirect(k); }
+    }
+    for(i = 0; i < want.length; i++){
+      r = want[i];
+      if(r.direct >= 0) continue;
+      for(k = 0; k < K; k++) if(!this._directOwner[k] && this._directFreeAt[k] <= now) break;
+      if(k >= K) break;
+      this._directOwner[k] = r; r.direct = k;
+      var pn = this.directPanners[k];
+      if(pn.positionX){ pn.positionX.setValueAtTime(r.x, now); pn.positionY.setValueAtTime(r.y, now); pn.positionZ.setValueAtTime(r.z, now); }
+    }
+    for(k = 0; k < K; k++){
+      var o2 = this._directOwner[k], pp = this.directPanners[k];
+      if(!o2 || !pp.positionX) continue;
+      pp.positionX.setTargetAtTime(o2.x, now, 0.03); pp.positionY.setTargetAtTime(o2.y, now, 0.03); pp.positionZ.setTargetAtTime(o2.z, now, 0.03);
+    }
+  };
+
+  //Engine.update's "inactive slot" rule, for records: free once confirmed or past the grace.
+  RecipeBank.prototype.stale = function(id, graceSec){
+    var r = this.records[id];
+    return !!r && (r.confirmed || (this.ctx.currentTime - r.spawnedAt) > graceSec);
+  };
+
+  RecipeBank.prototype.clear = function(){
+    for(var id in this.records) this._unrender(this.records[id], 0.04);
+    this.records = Object.create(null);
+  };
+
+  //Done with this bank for good (a bench rebuilding its rig, a page tearing down): stop the
+  //processor and unhook every node, so nothing keeps rendering.
+  RecipeBank.prototype.dispose = function(){
+    this.records = Object.create(null);
+    this.ready = false;
+    if(!this.node) return;
+    try { this.node.port.postMessage({ t: 'stop' }); } catch(e){}
+    try { this.node.disconnect(); } catch(e){}
+    (this.busPanners || []).concat(this.directPanners || []).forEach(function(p){ try { p.disconnect(); } catch(e){} });
+    this.node = null;
+  };
+
+  RecipeBank.prototype.describe = function(){
+    var n = 0, d = 0; for(var id in this.records){ n++; if(this.records[id].direct >= 0) d++; }
+    return { ready: this.ready, records: n, rendered: this.renderedCount || 0, direct: d, maxVoices: this.maxVoices };
+  };
+
+  S.RecipeBank = RecipeBank;
+
+})(Echo.core.spatializer);
+
+if(typeof module !== 'undefined' && module.exports){ module.exports = Echo.core.spatializer.RecipeBank; }

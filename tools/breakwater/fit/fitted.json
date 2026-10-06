@@ -1,0 +1,502 @@
+{
+ "creek": {
+  "id": "creek",
+  "name": "Stream",
+  "gain": -6,
+  "layers": [
+   {
+    "id": "body",
+    "noise": "brown",
+    "filter": "lowpass",
+    "fc": 200,
+    "q": 0.7,
+    "amp": {
+     "A": 0.5,
+     "d": 1.5,
+     "v": 0.5
+    },
+    "pitch": {
+     "d": -0.2
+    },
+    "onset": {
+     "on": "d",
+     "at": 0.25,
+     "width": 0.3
+    },
+    "level": -35
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 300,
+    "q": 1,
+    "id": "gurgle",
+    "amp": {
+     "A": 0.5,
+     "d": 1,
+     "v": 0.8
+    },
+    "pitch": {
+     "d": -0.2
+    },
+    "flutter": {
+     "rate": 2.5,
+     "depth": 0.5,
+     "sharp": 0.3
+    },
+    "level": -42.4
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 700,
+    "q": 0.8,
+    "id": "low",
+    "amp": {
+     "A": 0.5,
+     "d": 0.7,
+     "v": 1.1
+    },
+    "pitch": {
+     "d": -0.1
+    },
+    "flutter": {
+     "rate": 0.8,
+     "depth": 0.3,
+     "sharp": 0
+    },
+    "level": -25.4
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 1500,
+    "q": 0.7,
+    "id": "rush",
+    "amp": {
+     "A": 0.5,
+     "d": 0.5,
+     "v": 1.5
+    },
+    "pitch": {
+     "v": 0.15,
+     "d": -0.1
+    },
+    "flutter": {
+     "rate": 0.6,
+     "depth": 0.2,
+     "sharp": 0
+    },
+    "level": -15.4
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 3500,
+    "q": 0.8,
+    "id": "air",
+    "amp": {
+     "A": 0.5,
+     "d": 0.3,
+     "v": 1.7
+    },
+    "pitch": {
+     "v": 0.1
+    },
+    "flutter": {
+     "rate": 0.5,
+     "depth": 0.2,
+     "sharp": 0
+    },
+    "level": -22.7
+   },
+   {
+    "id": "top",
+    "noise": "pink",
+    "filter": "highpass",
+    "fc": 7000,
+    "q": 0.5,
+    "amp": {
+     "A": 0.5,
+     "d": 0.2,
+     "v": 2
+    },
+    "level": -44.7
+   }
+  ]
+ },
+ "river": {
+  "id": "river",
+  "name": "River glide",
+  "gain": -6,
+  "layers": [
+   {
+    "id": "body",
+    "noise": "brown",
+    "filter": "lowpass",
+    "fc": 160,
+    "q": 0.7,
+    "amp": {
+     "A": 0.5,
+     "d": 1,
+     "v": 0.5
+    },
+    "pitch": {
+     "d": -0.2
+    },
+    "level": -55.4
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 220,
+    "q": 1.4,
+    "id": "low",
+    "amp": {
+     "A": 0.5,
+     "d": 0.8,
+     "v": 0.8
+    },
+    "pitch": {
+     "d": -0.15
+    },
+    "flutter": {
+     "rate": 0.7,
+     "depth": 0.3,
+     "sharp": 0
+    },
+    "level": -27.4
+   },
+   {
+    "noise": "white",
+    "filter": "bandpass",
+    "fc": 500,
+    "q": 1,
+    "id": "wash",
+    "amp": {
+     "A": 0.5,
+     "d": 0.5,
+     "v": 1.2
+    },
+    "pitch": {
+     "d": -0.1
+    },
+    "onset": {
+     "on": "v",
+     "at": 0.15,
+     "width": 0.2
+    },
+    "flutter": {
+     "rate": 1.5,
+     "depth": 0.3,
+     "sharp": 0.2
+    },
+    "level": -0.7
+   },
+   {
+    "noise": "white",
+    "filter": "bandpass",
+    "fc": 1100,
+    "q": 0.9,
+    "id": "mid",
+    "amp": {
+     "A": 0.5,
+     "d": 0.3,
+     "v": 1.4
+    },
+    "onset": {
+     "on": "v",
+     "at": 0.3,
+     "width": 0.3
+    },
+    "flutter": {
+     "rate": 1,
+     "depth": 0.25,
+     "sharp": 0
+    },
+    "level": -21.4
+   },
+   {
+    "noise": "white",
+    "filter": "bandpass",
+    "fc": 3000,
+    "q": 0.8,
+    "id": "air",
+    "amp": {
+     "A": 0.5,
+     "v": 1.7
+    },
+    "onset": {
+     "on": "v",
+     "at": 0.4,
+     "width": 0.4
+    },
+    "level": -29.3
+   }
+  ]
+ },
+ "rapids": {
+  "id": "rapids",
+  "name": "Rapids",
+  "gain": -6,
+  "layers": [
+   {
+    "id": "churn",
+    "noise": "brown",
+    "filter": "lowpass",
+    "fc": 110,
+    "q": 0.7,
+    "amp": {
+     "A": 0.5,
+     "d": 1.25,
+     "v": 0.75
+    },
+    "pitch": {
+     "d": -0.2
+    },
+    "onset": {
+     "on": "d",
+     "at": 0.4,
+     "width": 0.4
+    },
+    "flutter": {
+     "rate": 1.5,
+     "depth": 0.4,
+     "sharp": 0.2
+    },
+    "level": -53.2
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 220,
+    "q": 1.4,
+    "id": "low",
+    "amp": {
+     "A": 0.5,
+     "d": 0.9,
+     "v": 1
+    },
+    "pitch": {
+     "d": -0.15
+    },
+    "flutter": {
+     "rate": 1,
+     "depth": 0.3,
+     "sharp": 0
+    },
+    "level": -20.6
+   },
+   {
+    "noise": "white",
+    "filter": "bandpass",
+    "fc": 450,
+    "q": 1,
+    "id": "rush",
+    "amp": {
+     "A": 0.5,
+     "d": 0.5,
+     "v": 1.5,
+     "e": 1
+    },
+    "pitch": {
+     "d": -0.15
+    },
+    "onset": {
+     "on": "e",
+     "at": 0.3,
+     "width": 0.3
+    },
+    "flutter": {
+     "rate": 0.8,
+     "depth": 0.25,
+     "sharp": 0
+    },
+    "level": -10.6
+   },
+   {
+    "noise": "white",
+    "filter": "bandpass",
+    "fc": 1000,
+    "q": 0.9,
+    "id": "mid",
+    "amp": {
+     "A": 0.5,
+     "d": 0.3,
+     "v": 1.6,
+     "e": 1
+    },
+    "onset": {
+     "on": "e",
+     "at": 0.3,
+     "width": 0.3
+    },
+    "flutter": {
+     "rate": 0.6,
+     "depth": 0.2,
+     "sharp": 0
+    },
+    "level": -33.3
+   },
+   {
+    "noise": "white",
+    "filter": "bandpass",
+    "fc": 2500,
+    "q": 0.8,
+    "id": "air",
+    "amp": {
+     "A": 0.5,
+     "v": 1.8,
+     "e": 1.2
+    },
+    "onset": {
+     "on": "e",
+     "at": 0.4,
+     "width": 0.3
+    },
+    "level": -50.3
+   }
+  ]
+ },
+ "fall": {
+  "id": "fall",
+  "name": "Waterfall",
+  "gain": -8,
+  "layers": [
+   {
+    "id": "thunder",
+    "noise": "brown",
+    "filter": "lowpass",
+    "fc": 90,
+    "q": 0.7,
+    "amp": {
+     "Q": 0.5,
+     "H": 0.5
+    },
+    "pitch": {
+     "H": -0.15
+    },
+    "level": -17.5
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 130,
+    "q": 0.7,
+    "id": "low",
+    "amp": {
+     "Q": 0.5,
+     "H": 0.5
+    },
+    "pitch": {
+     "H": -0.15
+    },
+    "flutter": {
+     "rate": 0.5,
+     "depth": 0.25,
+     "sharp": 0
+    },
+    "level": -22.4
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 300,
+    "q": 0.6,
+    "id": "roar",
+    "amp": {
+     "Q": 0.5,
+     "H": 0.5
+    },
+    "pitch": {
+     "Q": -0.1,
+     "H": -0.2
+    },
+    "level": -14.5
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 800,
+    "q": 0.6,
+    "id": "body",
+    "amp": {
+     "Q": 0.45,
+     "H": 0.5
+    },
+    "pitch": {
+     "H": -0.1
+    },
+    "level": -15.5
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 2200,
+    "q": 0.7,
+    "id": "upper",
+    "amp": {
+     "Q": 0.4,
+     "H": 0.6
+    },
+    "level": -19.8
+   },
+   {
+    "id": "air",
+    "noise": "pink",
+    "filter": "highpass",
+    "fc": 6000,
+    "q": 0.5,
+    "amp": {
+     "Q": 0.4,
+     "H": 0.7
+    },
+    "level": -25.8
+   }
+  ]
+ },
+ "underwater": {
+  "id": "underwater",
+  "name": "Under the surface",
+  "gain": 0,
+  "layers": [
+   {
+    "id": "drone",
+    "noise": "white",
+    "filter": "lowpass",
+    "fc": 270,
+    "q": 4,
+    "level": -24.8
+   },
+   {
+    "id": "sub",
+    "noise": "brown",
+    "filter": "lowpass",
+    "fc": 60,
+    "q": 0.7,
+    "level": -11.4
+   },
+   {
+    "id": "press",
+    "noise": "pink",
+    "filter": "lowpass",
+    "fc": 180,
+    "q": 1,
+    "flutter": {
+     "rate": 0.3,
+     "depth": 0.3,
+     "sharp": 0
+    },
+    "level": -14.8
+   },
+   {
+    "noise": "pink",
+    "filter": "bandpass",
+    "fc": 1800,
+    "q": 1,
+    "id": "trace",
+    "level": -55.4
+   }
+  ]
+ }
+}

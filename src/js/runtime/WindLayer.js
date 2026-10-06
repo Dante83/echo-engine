@@ -72,6 +72,16 @@ Echo.runtime = Echo.runtime || {};
     return this;
   };
 
+  //HOW FAR UNDER THE SURFACE THE EAR IS, 0..1 (WaterLayer's smoothed medium amount). Air does
+  //not blow across an ear in water: the ear voices fade out with it. Sources in the world are
+  //left alone — the UNDERWATER medium already muffles every voice, so trees on the bank are
+  //heard faintly from below, as they should be.
+  WindLayer.prototype.setSubmerged = function(amount){
+    var a = +amount;
+    this._submerged = (a === a && a > 0) ? (a > 1 ? 1 : a) : 0;
+    return this;
+  };
+
   //Write a source's current wind into its descriptor's drivers. In place: the running voice
   //holds this very object.
   //`Umean` is the source's local MEAN (shelter, no gust) when a-land sends one; without it the
@@ -173,6 +183,8 @@ Echo.runtime = Echo.runtime || {};
     var sh = this._shelter || 0;
     U *= 1 - 0.85 * sh;
     shape *= 1 - 0.5 * sh;
+    //Under water, no wind on the ears at all (setSubmerged).
+    shape *= 1 - (this._submerged || 0);
 
     //⚠⚠ TWO VOICES, because one head-locked mono voice at the top of the mix makes the whole
     //world sound mono. The windward ear roars and the lee ear is shadowed. With -Z forward,

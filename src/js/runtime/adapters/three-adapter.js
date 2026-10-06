@@ -153,7 +153,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         //back: walking out of a painted region and back in left it silent for the rest of the
         //session, because this branch only ever asked whether the ENTRY was live, never
         //whether it still had a voice. Same for a source that simply ended, or was stolen.
-        if(this.engine.pool && this.engine.pool.get && !this.engine.pool.get(L.id)){
+        var hasV = this.engine.hasVoice ? this.engine.hasVoice(L.id) : (this.engine.pool && this.engine.pool.get && this.engine.pool.get(L.id));
+        if(this.engine.pool && !hasV){
           this._startVoice(L.id, L.entry || entry);
         }
         continue;
@@ -273,6 +274,70 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     this._playlistHost.tick(dt, env);
   };
 
+  //--- the medium ------------------------------------------------------------
+  //A global PERCEPT laid over every resolved slot after occlusion — the underwater preset
+  //(medium/underwater.js) is the case it exists for. ThreadedEngine/PhysicsResolver have had
+  //this all along; the main-thread adapter (what echo-soundscape runs) never applied it, so a
+  //host calling setMedium on it got nothing. `preset` is a preset object or its name on
+  //Echo.core.medium ('UNDERWATER'); null clears to air. `amount` 0..1 crossfades.
+  SceneAdapter.prototype.setMedium = function(preset, amount){
+    var MED = Echo.core.medium;
+    if(typeof preset === 'string') preset = MED ? MED[preset] : null;
+    var a = +amount;
+    a = (a === a) ? (a < 0 ? 0 : (a > 1 ? 1 : a)) : 1;
+    this._medium = (preset && a > 0.001) ? preset : null;
+    this._mediumAmount = a;
+    return this;
+  };
+
+  SceneAdapter.prototype._applyMedium = function(base){
+    var MED = Echo.core.medium, F = Echo.core.thread.FIELD;
+    if(!this._medium || !MED || !MED.applySlot || !this.floats[base + F.flags]) return;
+    MED.applySlot(this.floats, base, this._medium, this._mediumAmount);
+  };
+
+  //--- isolating a sound (debugging by ear) ------------------------------------
+  //"Something is clicking — what is it?" Mute or solo live voices by any piece of their id
+  //('wind:', 'water:w:trickle', 'creak', 'surf'…), case-insensitive. Applied after every other
+  //gain, so a muted voice keeps its place and comes straight back. isolate(null) clears it.
+  //  spec: { mute: [strings], solo: [strings] } — solo wins: with any solo, only matches play.
+  SceneAdapter.prototype.isolate = function(spec){
+    function list(v){ return (v == null ? [] : [].concat(v)).map(function(x){ return String(x).toLowerCase(); }).filter(Boolean); }
+    var mute = list(spec && spec.mute), solo = list(spec && spec.solo);
+    this._isolate = (mute.length || solo.length) ? { mute: mute, solo: solo } : null;
+    return this._isolate;
+  };
+  SceneAdapter.prototype._isolated = function(id){
+    var I = this._isolate, s = String(id).toLowerCase(), i;
+    if(I.solo.length){
+      for(i = 0; i < I.solo.length; i++) if(s.indexOf(I.solo[i]) >= 0) return false;
+      return true;
+    }
+    for(i = 0; i < I.mute.length; i++) if(s.indexOf(I.mute[i]) >= 0) return true;
+    return false;
+  };
+
+  //Every live voice as the ear hears it THIS frame, loudest first: id, what plays it (recipe or
+  //asset), the resolved gain in dB (distance × occlusion × medium × volume — what actually
+  //reaches the panner), distance, and whether it is muted by isolate().
+  SceneAdapter.prototype.who = function(limit){
+    var T = Echo.core.thread, F = T.FIELD, fps = T.FIELDS_PER_SOURCE, out = [], k;
+    var bank = this.engine && this.engine.bank;
+    for(k in this.live){
+      var L = this.live[k], b = L.id * fps, e = L.entry || {}, td = e.textureDesc;
+      var g = this.floats[b + F.gain], x = this.floats[b + F.posX], y = this.floats[b + F.posY], z = this.floats[b + F.posZ];
+      var what = td ? ((td.model || 'WindRecipe') + ':' + ((td.recipe && td.recipe.id) || td.kind) + (td.cls ? ' (' + td.cls + ')' : ''))
+                    : (e.buffer ? 'one-shot' : (e.assetId != null ? 'asset ' + e.assetId : '?'));
+      var rec = bank && bank.records ? bank.records[L.id] : null;
+      out.push({ id: k, what: what, dB: g > 0 ? +(20 * Math.log10(g)).toFixed(1) : -Infinity,
+                 dist: +Math.sqrt(x * x + y * y + z * z).toFixed(1),
+                 voice: rec ? (rec.rendered ? (rec.direct >= 0 ? 'bank·direct' : 'bank') : 'virtual') : (this.engine.pool && this.engine.pool.get(L.id) ? 'node' : '—'),
+                 muted: !!(this._isolate && this._isolated(k)) });
+    }
+    out.sort(function(a, b){ return b.dB - a.dB; });
+    return limit > 0 ? out.slice(0, limit) : out;
+  };
+
   //--- the frame -------------------------------------------------------------
   SceneAdapter.prototype.update = function(dt, listenerObj, opts){
     opts = opts || {};
@@ -338,6 +403,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       }
       L.emitter.toSlot(this.floats, L.id * fps, listener, env);
       if(probe || this._losActive()) this._applyProbe(L.id * fps, probe);
+      if(this._medium) this._applyMedium(L.id * fps);
+      if(this._isolate && this._isolated(k)) this.floats[L.id * fps + T.FIELD.gain] = 0;
       if(L.id + 1 > num) num = L.id + 1;
     }
     //Ageing/freeing belongs to EcotopeHost (tickEcotope above already ran it this frame);
@@ -347,6 +414,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(!o.emitter) continue;
       o.emitter.toSlot(this.floats, o.id * fps, listener, env);
       if(probe || this._losActive()) this._applyProbe(o.id * fps, probe);
+      if(this._medium) this._applyMedium(o.id * fps);
       if(o.id + 1 > num) num = o.id + 1;
     }
     //Sequenced beds. Same treatment: PlaylistHost owns starting and releasing them, this
@@ -357,6 +425,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(!pv.emitter) continue;
       pv.emitter.toSlot(this.floats, pv.id * fps, listener, env);
       if(probe || this._losActive()) this._applyProbe(pv.id * fps, probe);
+      if(this._medium) this._applyMedium(pv.id * fps);
       if(pv.id + 1 > num) num = pv.id + 1;
     }
 

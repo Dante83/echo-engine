@@ -42,7 +42,21 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     schema: {
       src: { type: 'string', default: '' },           //soundscape.json manifest URL
       streamRadius: { type: 'number', default: 64 },
-      maxVoices: { type: 'number', default: 24 },
+      //THE BUDGET, three numbers (2026-10-05). It used to be ONE — `maxVoices` sized both the
+      //adapter's source ids and the node-graph voice pool — and at 24–48 the adapter ran out of
+      //ids and silently skipped whatever came last (island-sholes' waterfalls).
+      //  maxSources   ids: every live emitter, virtual or sounding. Cheap (15 floats each).
+      //  maxVoices    node-graph voices: buffers, streams, grain/stat textures. ~2.3 % of an
+      //               audio core EACH for a recipe, so recipes no longer live here…
+      //  bankVoices   …they render in the recipe bank (one AudioWorklet, ~0.14 % each): the
+      //               loudest this many sound, the rest stay virtual until they are loud enough.
+      //  bankDirect   of those, how many get their own HRTF panner (the rest share 16 buses):
+      //               ~0.65 % of a core each, at most 32. 24 covers every close voice in a dense
+      //               spot (sholes' riverbank had 12 within 35 m, the 13th at 85).
+      maxSources: { type: 'number', default: 512 },
+      maxVoices: { type: 'number', default: 32 },
+      bankVoices: { type: 'number', default: 256 },
+      bankDirect: { type: 'number', default: 24 },
       ecotope: { type: 'boolean', default: true },
       defaultBiome: { type: 'string', default: '' },
       terrainSelector: { type: 'string', default: '[land-terrain]' },
@@ -51,7 +65,25 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //wind field should hear it without a second decision. `windGain` is the one knob —
       //the layer normalises its own internal balance, so this is "how loud is wind here".
       wind: { type: 'boolean', default: true },
-      windGain: { type: 'number', default: 0.6 }
+      windGain: { type: 'number', default: 0.6 },
+      //THE WATER LAYER (runtime/WaterLayer). Same contract as wind: on by default, silent when
+      //the sibling has nothing to say. Moving water comes from a-land (getWaterSourcesAt);
+      //splashes and the camera's waterline from a-water, when it is on the page.
+      water: { type: 'boolean', default: true },
+      waterGain: { type: 'number', default: 0.8 },
+      splashGain: { type: 'number', default: 0.9 },
+      //Wades (a limb moving through the waterline) as splash one-shots. Off: walking in water
+      //is footsteps, and footsteps are the avatar's (a-land's contact bus carries evt.water).
+      waterWade: { type: 'boolean', default: false },
+      //Splash one-shots (hands, kicks, floats) and the camera's waterline plunge/surface. OFF
+      //for now: they came out as "odd blurping noises" (Dante, 2026-10-05).
+      waterSplashes: { type: 'boolean', default: false },
+      waterLine: { type: 'boolean', default: false },
+      //TERRAIN LINE OF SIGHT (core/los) from the land's own heights: a hill between you and a
+      //source muffles it by Maekawa diffraction. The code was always here; nothing handed the
+      //adapter a height sampler, so outdoors only the baked enclosure occluded — and on an open
+      //island that is ~nothing (island-sholes' probes peak at 0.22).
+      terrainOcclusion: { type: 'boolean', default: true }
     },
 
     init: function(){
@@ -60,21 +92,42 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
       var Ctx = window.AudioContext || window.webkitAudioContext;
       this.ctx = new Ctx();
-      this.engine = S.Engine.create(this.ctx, { maxVoices: this.data.maxVoices, masterGain: this.data.masterGain });
+      this.engine = S.Engine.create(this.ctx, { maxVoices: this.data.maxVoices, masterGain: this.data.masterGain,
+                                                bankVoices: this.data.bankVoices, bankDirect: this.data.bankDirect });
       this.ecotope = this.data.ecotope ? new ECO.EcotopeEngine() : null;
       var RS = streaming();
       this.streamer = RS ? new RS.SoundscapeStreamer({ audioContext: this.ctx, streamRadius: this.data.streamRadius }) : null;
       this.adapter = new RA.SceneAdapter({
         engine: this.engine, streamer: this.streamer, ecotope: this.ecotope,
-        maxSources: this.data.maxVoices, envProvider: this._envProvider.bind(this)
+        maxSources: Math.max(this.data.maxSources, this.data.maxVoices), envProvider: this._envProvider.bind(this)
       });
       Echo.runtime.adapters._active = this; //let echo-emitter find us
+      //CONSOLE TOOLS for finding a sound by ear (any page with echo-soundscape):
+      //  echo.who()            the 25 loudest voices at your ear right now, as a table
+      //  echo.mute('creak')    silence every voice whose id contains it (several: mute('a','b'))
+      //  echo.solo('wind:')    hear ONLY those
+      //  echo.all()            everything back
+      //Ids: 'wind:…' (wind layer; 'wind:ear:*' at your ears, 'wind:creak:*' tree creaks),
+      //'water:w:<class>:…' (rivers: trickle/creek/river/rapids), 'water:fall:*', 'water:s:*'
+      //(surf), 'water:l:*' (lake laps), 'water:underwater'.
+      var self = this;
+      window.echo = {
+        who: function(n){ var w = self.adapter.who(n || 25); console.table(w); return w; },
+        mute: function(){ var a = self.adapter.isolate({ mute: [].slice.call(arguments) }); console.log('echo: muted', a && a.mute); return a; },
+        solo: function(){ var a = self.adapter.isolate({ solo: [].slice.call(arguments) }); console.log('echo: solo', a && a.solo); return a; },
+        all: function(){ self.adapter.isolate(null); console.log('echo: everything back'); }
+      };
 
       //Wind, if the sibling offers it and this build carries the layer. Both are optional and
       //both degrade to silence rather than to an error: echo runs standalone, and a-land
       //without a wind field answers an empty list.
       this.wind = (this.data.wind && Echo.runtime.WindLayer)
         ? new Echo.runtime.WindLayer({ adapter: this.adapter, gain: this.data.windGain })
+        : null;
+      this.water = (this.data.water && Echo.runtime.WaterLayer)
+        ? new Echo.runtime.WaterLayer({ adapter: this.adapter, gain: this.data.waterGain,
+                                        splashGain: this.data.splashGain, wade: this.data.waterWade,
+                                        splashes: this.data.waterSplashes, line: this.data.waterLine })
         : null;
 
       //AudioContext needs a user gesture; resume on first interaction (and on enter-vr).
@@ -188,7 +241,19 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       var el = this.el.sceneEl.querySelector(this.data.terrainSelector);
       var comp = el && el.components && el.components['land-terrain'];
       this._api = (comp && comp.api) || null;
+      if(this._api) this._adoptTerrain(this._api);
       return this._api;
+    },
+
+    //Once, when the land is found: its heights become the terrain line of sight's sampler and
+    //the water layer's (surf reads depth off them). ⚠ NaN for unstreamed ground, NOT the
+    //default 0: 0 is sea level, and a wall of "sea-level ground" at every unloaded tile edge
+    //would occlude half the island.
+    _adoptTerrain: function(api){
+      if(typeof api.getHeightAt !== 'function') return;
+      var heightAt = function(x, z){ return api.getHeightAt(x, z, NaN); };
+      if(this.data.terrainOcclusion && this.adapter && !this.adapter.heightAt) this.adapter.heightAt = heightAt;
+      if(this.water) this.water.heightAt = heightAt;
     },
 
     //Asset resolver for ecotope one-shots (cached buffer, kick a fetch if missing).
@@ -241,6 +306,47 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       this.wind.tickCreaks(this.ctx, (dtMs || 16) / 1000);
     },
 
+    //Water: four inputs from two siblings, each optional.
+    //  a-land   getWaterSourcesAt — the moving water near the listener (its baked water-env)
+    //           and the sea's edge (its live shore scan)
+    //  a-water  getCameraWaterState — the camera's own submersion (eye = ear),
+    //           getSeaState — how big the waves are that reach those beaches, and
+    //           WaterInteraction.onImpact — every splash it decides on (hands, feet, floats)
+    //⚠ a-water may finish loading after us, so the impact subscription is retried each tick
+    //until it exists, then made exactly once.
+    _tickWater: function(dtMs){
+      if(!this.water) return;
+      var dt = (dtMs || 16) / 1000;
+      var ARO = window.ARestlessOcean;
+      if(!this._offImpact && ARO && ARO.WaterInteraction && ARO.WaterInteraction.onImpact){
+        var layer = this.water;
+        this._offImpact = ARO.WaterInteraction.onImpact(function(e){ layer.impact(e); });
+      }
+      if(ARO && typeof ARO.getCameraWaterState === 'function'){
+        this._camWater = ARO.getCameraWaterState(this._camWater || {});
+        this.water.setCamera(this._camWater, dt);
+      }
+      if(ARO && typeof ARO.getSeaState === 'function'){
+        this._sea = ARO.getSeaState(this._sea || {});
+        this.water.setSeaState(this._sea);
+      }
+      if(ARO && typeof ARO.getSurfAt === 'function' && !this.water.surfAt) this.water.surfAt = ARO.getSurfAt;
+      if(this.wind && this.wind.setSubmerged) this.wind.setSubmerged(this.water.submerged);
+      var api = this._terrainApi();
+      if(api && typeof api.getWaterSourcesAt === 'function'){
+        var WTc = Echo.core.texture && Echo.core.texture.WaterRecipe;
+        if(WTc && typeof api.getWaterRecipes === 'function'){
+          var wr = api.getWaterRecipes();
+          if(wr && wr !== this._waterRecipesSeen){ this._waterRecipesSeen = wr; WTc.merge(wr); }
+        }
+        var p = this.adapter.listenerPos;
+        if(typeof api.getWind === 'function') this.water.setWind(api.getWind());
+        this.water.setSources(api.getWaterSourcesAt(p.x, p.z));
+      }
+      this.water.tick(dt);
+      this.water.tickOneShots(this.ctx);
+    },
+
     tick: function(time, dtMs){
       if(!this.ready) return;
       //Pass the THREE camera itself: its matrixWorld composes the entity AND camera
@@ -252,10 +358,13 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //they are last frame's, and on the first frame they are the origin — which would spawn
       //every wind voice against a listener at 0,0,0 and then move it, audibly.
       this._tickWind(dtMs);
+      this._tickWater(dtMs);
     },
 
     remove: function(){
       if(this.wind) this.wind.clear();
+      if(this._offImpact){ this._offImpact(); this._offImpact = null; }
+      if(this.water) this.water.clear();
       if(this.engine) this.engine.freeAll();
       if(Echo.runtime.adapters._active === this) Echo.runtime.adapters._active = null;
     }

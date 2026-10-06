@@ -55,6 +55,10 @@ Echo.core.thread = Echo.core.thread || {};
   //deliberately outside the environment (music). NOT the same as FLAG_MUTED — a dry
   //source is at full level, it just doesn't live in the room.
   T.FLAG_DRY      = 1 << 3;
+  //The source is IN the medium the listener is in, and already sounds like it: the
+  //underwater bed, the plunge as the head goes under. A medium percept (medium/underwater)
+  //leaves it alone — no muffling, no transmission loss — because its recipe IS the medium.
+  T.FLAG_IN_MEDIUM = 1 << 4;
 
   //--- seqlock control header (Int32, lives in its own aligned region) --------
   //SEQ: even ⇒ stable, odd ⇒ write in progress (seqlock). NUM_SOURCES: slots the

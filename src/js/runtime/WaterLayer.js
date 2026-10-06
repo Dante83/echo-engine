@@ -1,0 +1,465 @@
+//runtime/WaterLayer — moving water, splashes and the waterline, as living voices.
+//
+//WindLayer's sibling, and the same three-way split:
+//  a-land decides WHAT water is where (its water solve, baked into water-env.bin, reduced to a
+//     bounded list of voices by core/water-voices);
+//  core/texture/WaterRecipe decides what a creek, a river, rapids or a fall SOUNDS like;
+//  this file keeps a voice alive per source, moves it, and rewrites its drivers.
+//
+//And four things wind does not have:
+//  SPLASHES   a-water's WaterInteraction announces every contact it decides is a splash (a
+//             hand slap, a body going in, a float slapping a wave). Each becomes a one-shot
+//             from core/texture/WaterSplash at the contact point, budgeted.
+//             ⚠ NOT WADES, by default (round 3, Dante 2026-10-05): a wade is a limb moving
+//             THROUGH the waterline, announced on every cooldown, and as a string of one-shots
+//             it was a rat-tat-tat on the sea. Walking in water is FOOTSTEPS, and footsteps
+//             belong to the avatar: a-land puts the water under each footfall on its contact
+//             bus (`evt.water`), and the avatar's footstep set picks the sound. `wade: true`
+//             brings the old behaviour back.
+//  ⚠ ROUND 4: SPLASHES AND THE WATERLINE ARE OFF BY DEFAULT (`splashes`, `line`). The camera
+//             crossing the surface and Liam swimming made "odd blurping noises" (Dante); they
+//             come back on with the options once WaterSplash sounds like water.
+//  THE SEA    surf voices from a-land's shore scan (cls 'surf': where the beaches are, how
+//             long, which way they face) and a-water's sea state (setSeaState: how big the
+//             waves are and how often they come). Combined here into each beach's breaker
+//             height W, so a lee shore is quieter than the one the waves are running at, and
+//             into the SURGE S: a-water's own breaker phase at that beach (getSurfAt), so the
+//             crash lands when the drawn wave does.
+//  LAKES      lap voices (a-land: where the banks are and each lake's fetch) × the wind:
+//             fetch-limited chop, slapping on its own irregular clock.
+//  HEIGHT     each voice is placed where it RADIATES, not on the water surface: echo's terrain
+//             line of sight is measured to it, and a river's surface sits below its own bank —
+//             at the surface, the bank alone half-occluded island-sholes' rivers (median 0.59)
+//             from 8 m away. +1 m clears an open bank and still shades a gorge.
+//  THE MEDIUM the camera's own water state (a-water's getCameraWaterState). Its submersion
+//             drives echo's UNDERWATER percept through SceneAdapter.setMedium, and a head-
+//             locked bed of what is under the surface.
+//  THE LINE   crossing the surface is an EVENT, not a fade: a plunge going under, water
+//             draining off coming up. Keyed on a-water's own flip counter, which has the
+//             hysteresis the visuals use, so the sound cannot machine-gun on a wave at the lens.
+//
+//⚠ THE EAR IS THE CAMERA, not the character. echo-soundscape hands SceneAdapter the scene
+//camera, and a-water's submersion probe measures the same camera, so "under" means the same
+//thing to the eye and the ear. Hearing from Liam's head while the camera floats above him
+//would feel wrong, because the camera is what the player is.
+
+Echo.runtime = Echo.runtime || {};
+
+(function(){
+
+  //Distance model. Moving water is big and diffuse like wind's clusters, so a generous
+  //reference distance; falls carry further (they are the loudest thing in most valleys).
+  //⚠ 10 m (round 2) held a creek at full level out to 10 m: beside a stream every near bin
+  //played at its loudest at once. 4 m is the width of the water you are next to.
+  var REF_DIST_M = 4;
+  var FALL_REF_DIST_M = 12;
+  //Surf: the breakers are a few tens of metres out from the waterline the voice sits on.
+  var SURF_REF_DIST_M = 8;
+  var LAP_REF_DIST_M = 3;
+  var MAX_DIST_M = 600;
+  //Emission height above the surface a source list gives (see HEIGHT in the header). A fall
+  //radiates from its whole sheet and spray cloud, not the plunge pool's surface.
+  var LIFT_M = { surf: 1, lap: 0.3 };
+  var LIFT_MOVING_M = 1;
+  var FALL_LIFT_OF_DROP = 0.6;
+  //Where the surge is read: seaward of the waterline a surf voice sits on (the inner surf zone,
+  //where a-water's bores break and run up) × ALONG the beach either side of it. The voice stands
+  //for tens of metres of shore whose waves do not break in step, so the surge is their MEAN:
+  //⚠ round 4 took the single strongest probe, and every voice crashed hard on each arrival.
+  var SURGE_SEAWARD_M = [6, 14];
+  var SURGE_ALONG_M = [-15, 0, 15];
+  //Sea state before a-water says anything (or with no a-water on the page): a small calm sea,
+  //so a world with an ocean is never silent at its edge.
+  var CALM_HS_M = 0.3;
+  var CALM_TP_S = 5;
+  //A lee beach still gets waves (refraction, diffraction, the swell that is not the wind sea).
+  //0.3 → a lee beach sits ~5 dB under the windward one, not silent.
+  var LEE_EXPOSURE = 0.3;
+
+  //The waterline. a-water fades its visuals over a 1 m band; an EAR is smaller than an eye's
+  //view of the world, and a 1 m audio fade sounds like slowly sinking into mud. ±BAND_M around
+  //the drawn surface, then smoothed: fast going under (a wave over the lens is a short muffled
+  //glug), slower coming up (the water drains off your ears).
+  var BAND_M = 0.12;
+  var TAU_IN_S = 0.06;
+  var TAU_OUT_S = 0.25;
+  //A crossing within this long of the last one plays nothing: bobbing at the surface is one
+  //event, not a stutter.
+  var LINE_REFRACTORY_S = 0.4;
+
+  //Splash budget. A swimming child is four limbs and a chest, each on its own cooldown; this
+  //keeps the sum from becoming a wall of noise.
+  var SPLASH_MAX_LIVE = 6;
+  var SPLASH_VARIANTS = 4;
+
+  function WRm(){ return Echo.core.texture && Echo.core.texture.WaterRecipe; }
+  function SPm(){ return Echo.core.texture && Echo.core.texture.WaterSplash; }
+  function num(v, d){ v = +v; return (v === v && v !== Infinity && v !== -Infinity) ? v : d; }
+  function smooth01(x){ x = x < 0 ? 0 : (x > 1 ? 1 : x); return x * x * (3 - 2 * x); }
+
+  function WaterLayer(opts){
+    opts = opts || {};
+    this.adapter = opts.adapter || null;
+    //ONE master gain for "how loud is water in this world".
+    this.gain = opts.gain == null ? 0.8 : opts.gain;
+    //One for splashes, separately: they are near and transient and sit on top of the beds.
+    this.splashGain = opts.splashGain == null ? 0.9 : opts.splashGain;
+    this.enabled = true;
+    //Wades as one-shots: off (see the header). Footsteps in water are the avatar's.
+    this.wade = opts.wade === true;
+    //Splash one-shots and the waterline's plunge/surface: off for now (see the header).
+    this.splashes = opts.splashes === true;
+    this.line = opts.line === true;
+    //Host samplers, all optional: terrain height (NaN unknown), and a-water's breaker at a
+    //beach point (ARestlessOcean.getSurfAt's signature).
+    this.heightAt = opts.heightAt || null;
+    this.surfAt = opts.surfAt || null;
+    //The wind over lakes: { speedMs, dirDeg (meteorological, FROM) } — a-land's getWind().
+    this.windMs = 3; this.windToX = 0; this.windToZ = -1;
+    this.sea = { valid: false, Hs: CALM_HS_M, Tp: CALM_TP_S, dirX: 1, dirZ: 0 };
+    this.entries = {};          //key -> { entry, desc, src }
+    this.submerged = 0;         //the smoothed medium amount, 0 air … 1 under
+    this._flips = null;
+    this._lineAt = -Infinity;
+    this._clock = 0;
+    this._pending = [];         //impacts waiting for tickOneShots (they need the AudioContext)
+    this._live = [];            //one-shots in the air: { entry, until }
+    this._bed = null;           //the underwater bed voice
+    this._n = 0;
+  }
+
+  WaterLayer.prototype._drive = function(drv, s){
+    drv.Q = Math.max(0, num(s.Q, 0));
+    drv.v = Math.max(0, num(s.v, 0));
+    drv.e = Math.max(0, num(s.e, 0));
+    drv.H = Math.max(0, num(s.H, 0));
+    drv.A = Math.max(0, num(s.A, 0));
+    drv.d = Math.max(0, num(s.d, 0.3));
+    if(s.cls === 'lap'){
+      //Fetch-limited chop (JONSWAP): Hs = 1.6e-3·U·√(F/g), Tp = 0.286·(U/g)·(gF/U²)^⅓, on the
+      //lake's size as its fetch, scaled like surf by how squarely the bank faces the wind.
+      var U = Math.max(0.5, this.windMs), Fm = Math.max(5, num(s.fetch, 30));
+      var hs = 1.6e-3 * U * Math.sqrt(Fm / 9.81), tp = 0.286 * U / 9.81 * Math.pow(9.81 * Fm / (U * U), 1 / 3);
+      var lx = num(s.nx, 0), lz = num(s.nz, 0), le = 0.6;
+      if(lx || lz){ le = -(lx * this.windToX + lz * this.windToZ); le = le > LEE_EXPOSURE ? le : LEE_EXPOSURE; }
+      drv.W = Math.max(0.004, hs * Math.sqrt(le));
+      drv.T = Math.max(0.25, tp);
+    } else if(s.cls === 'surf'){
+      //Breaker height at THIS beach: the deep-water Hs, scaled the way a-water scales its own
+      //shore breakers (H ∝ √fDir) by how squarely the beach faces the waves. (nx, nz) is the
+      //beach's seaward normal; waves arrive when they travel AGAINST it.
+      var sea = this.sea, nx = num(s.nx, 0), nz = num(s.nz, 0), ex = 0.6;
+      if(nx || nz){ ex = -(nx * sea.dirX + nz * sea.dirZ); ex = ex > LEE_EXPOSURE ? ex : LEE_EXPOSURE; }
+      drv.W = Math.max(0, sea.Hs) * Math.sqrt(ex);
+      drv.T = sea.Tp > 0.5 ? sea.Tp : CALM_TP_S;
+    } else { drv.W = 1; drv.T = 8; }
+    if(drv.S === undefined) drv.S = 1;
+    drv.gain = Math.max(0, num(s.gain, 1)) * this.gain;
+    return drv;
+  };
+
+  //a-land's getWind(): { speedMs, dirDeg } (null = unknown: keep the last).
+  WaterLayer.prototype.setWind = function(w){
+    if(!w || !(w.speedMs >= 0)) return this;
+    this.windMs = w.speedMs;
+    var r = num(w.dirDeg, 270) * Math.PI / 180;
+    this.windToX = -Math.sin(r); this.windToZ = -Math.cos(r);
+    return this;
+  };
+
+  //Where a voice radiates from (see HEIGHT in the header).
+  function emitY(s){
+    var y = num(s.y, 0);
+    if(s.cls === 'fall') return y + FALL_LIFT_OF_DROP * Math.max(0, num(s.Hmax, num(s.H, 0)));
+    return y + (LIFT_M[s.cls] !== undefined ? LIFT_M[s.cls] : LIFT_MOVING_M);
+  }
+
+  //THE SURGE of a surf or lap voice, 0..1, for this frame. Surf asks a-water for its own
+  //breaker at a few points seaward of the waterline (needs both host samplers) and takes the
+  //strongest foam: the crash is the bore's foam spiking as the front passes. Anything without
+  //that — a lake, a page with breakers off, the open coast before tiles stream — runs a
+  //synthetic clock: a wave every ~T (jittered), each with its own height, a fast rise and a
+  //drain over a fifth of the period.
+  WaterLayer.prototype._surge = function(rec, dt){
+    var s = rec.src, d = rec.desc.drivers, st = rec.surge || (rec.surge = { t: Math.random() * 4, period: 0, peak: 0 });
+    if(s.cls === 'surf' && this.surfAt && this.heightAt){
+      var nx = num(s.nx, 0), nz = num(s.nz, 0), sy = num(s.y, 0), sum = 0, cnt = 0, off = false;
+      var o = this._surfOut || (this._surfOut = {});
+      if(nx || nz) for(var a = 0; a < SURGE_ALONG_M.length && !off; a++){
+        var ta = SURGE_ALONG_M[a], bx = s.x - nz * ta, bz = s.z + nx * ta;
+        for(var i = 0; i < SURGE_SEAWARD_M.length; i++){
+          var r = SURGE_SEAWARD_M[i], px = bx + nx * r, pz = bz + nz * r;
+          var g = this.heightAt(px, pz);
+          if(!(g === g) || !(sy - g > 0.05)) continue;
+          this.surfAt(px, pz, sy - g, r, nx, nz, o);
+          if(!o.valid){ off = true; break; }
+          sum += o.foam; cnt++;
+        }
+      }
+      if(cnt > 0){ st.real = true; return Math.min(1, sum / cnt); }
+      st.real = false;
+    }
+    var T = d.T > 0 ? d.T : 8;
+    st.t += dt;
+    if(st.t >= st.period){
+      st.t = 0;
+      //Lake chop is a fraction of a second, but what you hear is the groups that reach the bank:
+      //a soft plop every second or few, not every wavelet (round 4's 0.3–0.8 s was a patter).
+      st.period = s.cls === 'lap' ? Math.max(1.2, 3 * T) * (0.6 + 1.2 * Math.random()) : T * (0.75 + 0.5 * Math.random());
+      st.peak = 0.55 + 0.45 * Math.random();
+    }
+    var rise = s.cls === 'lap' ? 0.15 : Math.min(0.12, 0.1 * st.period);
+    return st.peak * (st.t < rise ? st.t / rise : Math.exp(-(st.t - rise) / (0.22 * st.period)));
+  };
+
+  //a-water's getSeaState(): { valid, Hs, Tp, dirX, dirZ }. Invalid or absent keeps the calm
+  //default. Cheap: the drivers pick it up on the next tick.
+  WaterLayer.prototype.setSeaState = function(st){
+    var sea = this.sea;
+    if(!st || !st.valid){ sea.valid = false; sea.Hs = CALM_HS_M; sea.Tp = CALM_TP_S; return this; }
+    sea.valid = true;
+    sea.Hs = Math.max(0, num(st.Hs, CALM_HS_M));
+    sea.Tp = num(st.Tp, CALM_TP_S);
+    var dx = num(st.dirX, 1), dz = num(st.dirZ, 0), l = Math.sqrt(dx * dx + dz * dz);
+    sea.dirX = l > 1e-6 ? dx / l : 1; sea.dirZ = l > 1e-6 ? dz / l : 0;
+    return this;
+  };
+
+  //Replace the source set, diffed by KEY exactly as WindLayer does (a re-keyed voice restarts,
+  //and a restart is a click). Source shape (a-land's getWaterSourcesAt):
+  //  { key, cls: 'trickle'|'creek'|'river'|'rapids'|'fall', x, y, z, gain, Q, v, e, d, H, A, tier }
+  //  { key, cls: 'surf', x, y, z, gain, A (metres of beach), nx, nz (seaward), tier }
+  WaterLayer.prototype.setSources = function(sources){
+    if(!this.adapter) return this;
+    var R = WRm();
+    if(!R) return this;
+    sources = sources || [];
+    var seen = Object.create(null), i, s, k, rec;
+    for(i = 0; i < sources.length; i++){
+      s = sources[i];
+      k = s.key;
+      seen[k] = true;
+      rec = this.entries[k];
+      var recipe = R.recipeFor(s.cls);
+      if(rec){
+        rec.entry.position.x = s.x; rec.entry.position.y = emitY(s); rec.entry.position.z = s.z;
+        rec.src = s;
+        rec.desc.recipe = recipe;
+        continue;
+      }
+      var desc = { kind: 'recipe', model: 'WaterRecipe', cls: s.cls, recipe: recipe,
+                   drivers: this._drive({}, s) };
+      var entry = {
+        id: 'water:' + k,
+        kind: 'point',
+        assetId: null,
+        loop: true,
+        volume: 1,
+        refDistance: s.cls === 'fall' ? FALL_REF_DIST_M : (s.cls === 'surf' ? SURF_REF_DIST_M : (s.cls === 'lap' ? LAP_REF_DIST_M : REF_DIST_M)),
+        maxDistance: MAX_DIST_M,
+        position: { x: s.x, y: emitY(s), z: s.z },
+        textureDesc: desc
+      };
+      this.entries[k] = { entry: entry, desc: desc, src: s };
+      this.adapter.extraEmitters.push(entry);
+    }
+    for(k in this.entries){
+      if(!this.entries.hasOwnProperty(k) || seen[k]) continue;
+      this._drop(this.entries[k].entry);
+      delete this.entries[k];
+    }
+    this._n = sources.length;
+    return this;
+  };
+
+  WaterLayer.prototype._drop = function(entry){
+    var arr = this.adapter.extraEmitters, at = arr.indexOf(entry);
+    if(at >= 0) arr.splice(at, 1);
+  };
+
+  //Per frame: re-drive every live voice from its source (allocation-free).
+  WaterLayer.prototype.tick = function(dt){
+    if(!this.enabled) return this;
+    for(var k in this.entries){
+      if(!this.entries.hasOwnProperty(k)) continue;
+      var rec = this.entries[k];
+      this._drive(rec.desc.drivers, rec.src);
+      if(rec.src.cls === 'surf' || rec.src.cls === 'lap') rec.desc.drivers.S = this._surge(rec, dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016);
+    }
+    return this;
+  };
+
+  //--- the medium and the line -------------------------------------------------------------
+  //
+  //`state` is a-water's getCameraWaterState(): { valid, overDry, submersion, underwater,
+  //flips, … }. `dt` real seconds. Returns the smoothed amount.
+  WaterLayer.prototype.setCamera = function(state, dt){
+    dt = dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016;
+    this._clock += dt;
+    var target = 0;
+    if(state && state.valid && !state.overDry){
+      //submersion is eye height above the surface: +BAND → 0, −BAND → 1.
+      target = smooth01((BAND_M - num(state.submersion, 1e6)) / (2 * BAND_M));
+    }
+    var tau = target > this.submerged ? TAU_IN_S : TAU_OUT_S;
+    this.submerged += (target - this.submerged) * (1 - Math.exp(-dt / tau));
+    if(this.submerged < 1e-3 && target === 0) this.submerged = 0;
+    if(this.adapter && this.adapter.setMedium){
+      this.adapter.setMedium(this.submerged > 0 ? 'UNDERWATER' : null, this.submerged);
+    }
+    //The crossing. a-water's flip counter carries the visuals' hysteresis; the first reading
+    //only primes it (arriving in the water at load is not a plunge).
+    if(state && state.valid){
+      var f = num(state.flips, 0);
+      if(this._flips === null) this._flips = f;
+      else if(f !== this._flips){
+        this._flips = f;
+        if(this.line && this._clock - this._lineAt > LINE_REFRACTORY_S){
+          this._lineAt = this._clock;
+          this._pending.push({ kind: state.underwater ? 'plunge' : 'surface', listener: true,
+                               speed: 2, radius: 0.15 });
+        }
+      }
+    }
+    this._syncBed();
+    return this.submerged;
+  };
+
+  //The head-locked bed of what is under the surface, alive only while submerged.
+  WaterLayer.prototype._syncBed = function(){
+    if(!this.adapter) return;
+    var R = WRm();
+    var amt = this.submerged;
+    if(amt > 0.01 && R){
+      if(!this._bed){
+        var desc = { kind: 'recipe', model: 'WaterRecipe', cls: 'underwater',
+                     recipe: R.recipeFor('underwater'), drivers: { gain: 0 } };
+        var entry = { id: 'water:underwater', kind: 'listener', assetId: null, loop: true, volume: 1,
+                      dry: true, inMedium: true, position: { x: 0, y: 0, z: 0 }, textureDesc: desc };
+        this._bed = { entry: entry, desc: desc };
+        this.adapter.extraEmitters.push(entry);
+      }
+      this._bed.desc.drivers.gain = amt * this.gain;
+    } else if(this._bed){
+      this._drop(this._bed.entry);
+      this._bed = null;
+    }
+  };
+
+  //--- splashes ----------------------------------------------------------------------------
+  //
+  //An a-water WaterInteraction impact: { kind, x, y, z, speed, radius, … }. Queued: the buffer
+  //needs the AudioContext, which tickOneShots is handed.
+  WaterLayer.prototype.impact = function(e){
+    if(!e || !this.enabled || !this.splashes) return this;
+    if(e.kind === 'wade' && !this.wade) return this;
+    if(this._pending.length > 16) this._pending.shift();
+    this._pending.push(e);
+    return this;
+  };
+
+  //Size class → a few baked variants. Classes are coarse on purpose: a buffer per exact radius
+  //and speed would allocate audio in the middle of a frame on every slap.
+  WaterLayer.prototype._buffers = function(ctx, kind, radius, speed){
+    var SP = SPm();
+    if(!SP || !ctx) return null;
+    var rc = Math.max(0, Math.min(5, Math.round(Math.log(Math.max(radius, 0.01) / 0.02) / Math.LN2)));
+    var sc = Math.max(0, Math.min(4, Math.round(Math.log(Math.max(speed, 0.25) / 0.5) / Math.LN2)));
+    var key = kind + ':' + rc + ':' + sc;
+    var cache = this._cache || (this._cache = {});
+    var set = cache[key];
+    if(!set){
+      set = cache[key] = [];
+      var r = 0.02 * Math.pow(2, rc), v = 0.5 * Math.pow(2, sc);
+      for(var i = 0; i < SPLASH_VARIANTS; i++) set.push(SP.splashBuffer(ctx, { kind: kind, radius: r, speed: v }));
+    }
+    return set;
+  };
+
+  //How loud a splash is. Kinetic energy of the water thrown ∝ size³·speed², amplitude ∝ its
+  //square root — compressed hard, because a kid's hand and a boulder must both be audible
+  //without one deafening and the other vanishing.
+  WaterLayer.splashLevel = function(kind, radius, speed){
+    var r = Math.max(0.01, num(radius, 0.08)), v = Math.max(0, num(speed, 1));
+    var base = kind === 'wade' ? 0.35 : (kind === 'float' ? 0.6 : 0.8);
+    var lv = base * Math.pow(r / 0.08, 0.5) * Math.pow(v / 2, 0.8);
+    return lv > 1.5 ? 1.5 : lv;
+  };
+
+  WaterLayer.prototype.tickOneShots = function(ctx){
+    if(!this.adapter || !ctx) return this;
+    var now = ctx.currentTime, i;
+    for(i = this._live.length - 1; i >= 0; i--){
+      if(this._live[i].until > now) continue;
+      this._drop(this._live[i].entry);
+      this._live.splice(i, 1);
+    }
+    while(this._pending.length && this._live.length < SPLASH_MAX_LIVE){
+      var e = this._pending.shift();
+      var kind = e.kind || 'entry';
+      var set = this._buffers(ctx, kind, num(e.radius, 0.08), num(e.speed, 1));
+      if(!set || !set.length) continue;
+      var buf = set[(Math.random() * set.length) | 0];
+      var vol = e.listener ? 0.9 : WaterLayer.splashLevel(kind, e.radius, e.speed);
+      var entry = {
+        id: 'water:splash:' + (this._splashN = (this._splashN || 0) + 1),
+        kind: e.listener ? 'listener' : 'point',
+        assetId: null, loop: false,
+        volume: vol * this.splashGain,
+        refDistance: 2, maxDistance: 120,
+        position: { x: num(e.x, 0), y: num(e.y, 0), z: num(e.z, 0) },
+        buffer: buf
+      };
+      //The waterline is made at the head: dry, like the wind on your ears, and already the
+      //sound of the medium it crosses into (the underwater percept must not muffle it again).
+      if(e.listener){ entry.dry = true; entry.inMedium = true; }
+      this.adapter.extraEmitters.push(entry);
+      this._live.push({ entry: entry, until: now + buf.duration + 0.1 });
+    }
+    //Anything that could not get a slot this frame is stale by the next one.
+    this._pending.length = 0;
+    return this;
+  };
+
+  //Everything off and handed back.
+  WaterLayer.prototype.clear = function(){
+    if(!this.adapter) return this;
+    for(var k in this.entries) if(this.entries.hasOwnProperty(k)) this._drop(this.entries[k].entry);
+    for(var i = 0; i < this._live.length; i++) this._drop(this._live[i].entry);
+    if(this._bed) this._drop(this._bed.entry);
+    this.entries = {}; this._live = []; this._bed = null; this._pending.length = 0;
+    this.submerged = 0;
+    if(this.adapter.setMedium) this.adapter.setMedium(null, 0);
+    return this;
+  };
+
+  //For a read-out: is water silently off, or on and quiet?
+  WaterLayer.prototype.describe = function(){
+    var out = [], k;
+    for(k in this.entries){
+      if(!this.entries.hasOwnProperty(k)) continue;
+      var s = this.entries[k].src, dv = this.entries[k].desc;
+      out.push({ key: k, cls: s.cls, recipe: dv.recipe && dv.recipe.id, tier: s.tier,
+                 Q: +(+s.Q || 0).toFixed(2), v: +(+s.v || 0).toFixed(2), e: +(+s.e || 0).toFixed(2),
+                 d: +(+s.d || 0).toFixed(2),
+                 H: +(+s.H || 0).toFixed(1), A: Math.round(+s.A || 0),
+                 W: (s.cls === 'surf' || s.cls === 'lap') ? +(+dv.drivers.W || 0).toFixed(3) : undefined,
+                 S: (s.cls === 'surf' || s.cls === 'lap') ? +(+dv.drivers.S || 0).toFixed(2) + (this.entries[k].surge && this.entries[k].surge.real ? ' (a-water)' : ' (clock)') : undefined,
+                 dist: s.dist != null ? Math.round(s.dist) : null });
+    }
+    out.sort(function(a, b){ return (a.dist || 0) - (b.dist || 0); });
+    //STARVED: entries the adapter never gave a voice id (its budget ran out, and it skips the
+    //rest without a word — that is how the falls went silent in round 3).
+    var starved = [], live = this.adapter && this.adapter.live;
+    if(live) for(k in this.entries) if(this.entries.hasOwnProperty(k) && !live[this.entries[k].entry.id]) starved.push(k);
+    return { voices: out.length, submerged: +this.submerged.toFixed(3), bed: !!this._bed,
+             sea: { from: this.sea.valid ? 'a-water' : 'calm default', Hs: +this.sea.Hs.toFixed(2), Tp: +this.sea.Tp.toFixed(1) },
+             starved: starved,
+             splashesLive: this._live.length, sources: out };
+  };
+
+  Echo.runtime.WaterLayer = WaterLayer;
+
+})();
+
+if(typeof module !== 'undefined' && module.exports){ module.exports = Echo.runtime.WaterLayer; }

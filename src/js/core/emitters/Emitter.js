@@ -31,6 +31,9 @@ Echo.core.emitters = Echo.core.emitters || {};
     //Opt out of baked room acoustics (see thread/schema FLAG_DRY). Placed sources are wet
     //by default; the head-locked/near-field kinds flip this default in their constructors.
     this.dry = !!opts.dry;
+    //Already IN the listener's medium (see thread/schema FLAG_IN_MEDIUM): the medium percept
+    //skips it.
+    this.inMedium = !!opts.inMedium;
 
     this.distanceModel = opts.distanceModel || 'inverse';
     this.refDistance = opts.refDistance == null ? 1 : opts.refDistance;
@@ -45,6 +48,7 @@ Echo.core.emitters = Echo.core.emitters || {};
     if(this.loop) f |= T.FLAG_LOOPING;
     if(this.muted) f |= T.FLAG_MUTED;
     if(this.dry) f |= T.FLAG_DRY;
+    if(this.inMedium) f |= T.FLAG_IN_MEDIUM;
     return f;
   };
 
@@ -102,7 +106,7 @@ Echo.core.emitters = Echo.core.emitters || {};
     var common = {
       id: entry.id == null ? -1 : entry.id,
       assetId: entry.assetId, volume: entry.volume, loop: entry.loop, muted: entry.muted,
-      dry: entry.dry,
+      dry: entry.dry, inMedium: entry.inMedium,
       refDistance: entry.refDistance, maxDistance: entry.maxDistance,
       rolloff: entry.rolloff, distanceModel: entry.distanceModel, playbackRate: entry.playbackRate,
       position: entry.position ? vec(entry.position) : undefined

@@ -34,6 +34,10 @@ JS_FILES = [
     'core/spatializer/SourceVoice.js',
     'core/spatializer/ReverbBus.js',
     'core/spatializer/VoicePool.js',
+    #The recipe bank: its worklet module is a FUNCTION in the page bundle, shipped to the
+    #AudioWorklet as a Blob URL (no separate file to copy or path to resolve).
+    'core/worklet/recipe-bank-module.js',
+    'core/spatializer/RecipeBank.js',
     'core/spatializer/Engine.js',
 
     #Phase 2 — medium/material (core implemented, table-driven).
@@ -80,6 +84,9 @@ JS_FILES = [
     'core/texture/WindRecipe.js',
     'core/texture/RecipeVoice.js',
     'core/texture/wind-recipes.js',
+    'core/texture/WaterRecipe.js',
+    'core/texture/water-recipes.js',
+    'core/texture/WaterSplash.js',
     'core/texture/WindCreak.js',
 
     #Phase 4 — baked acoustics: the frozen contract + the consumption half
@@ -111,6 +118,7 @@ JS_FILES = [
     #RETUNED in place per block rather than re-spawned. After the adapters (it hangs off
     #SceneAdapter.extraEmitters) and after core/texture/WindVoice, which builds what it tunes.
     'runtime/WindLayer.js',
+    'runtime/WaterLayer.js',
 ]
 
 #NOTE: the AudioWorkletProcessor (core/worklet/echo-processor.js) and the physics

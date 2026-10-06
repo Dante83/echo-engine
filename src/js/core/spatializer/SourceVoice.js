@@ -184,10 +184,14 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       //A WIND RECIPE (core/texture/WindRecipe): a few filtered noises whose params the OWNER
       //drives by writing `desc.drivers` — the same "mutate the descriptor, the voice follows"
       //contract as 'stat', at a fraction of the cost (no per-block envelope curves).
+      //`desc.model` names another driver model on Echo.core.texture ('WaterRecipe'); absent =
+      //WindRecipe, so every wind descriptor ever written still means what it meant.
       if(!TX.RecipeVoice || !desc.recipe) return this;
+      var model = desc.model ? TX[desc.model] : null;
+      if(desc.model && !model) return this;     //its script is not loaded: silence, not a crash
       this._texture = {
         kind: 'recipe', desc: desc, nodes: [],
-        voice: new TX.RecipeVoice(this.ctx, desc.recipe, { destination: this.lpf }),
+        voice: new TX.RecipeVoice(this.ctx, desc.recipe, { destination: this.lpf, model: model }),
         lastAt: -Infinity
       };
     } else {

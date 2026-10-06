@@ -20,6 +20,8 @@ const ORDER = [
   'core/spatializer/SourceVoice.js',
   'core/spatializer/ReverbBus.js',
   'core/spatializer/VoicePool.js',
+  'core/worklet/recipe-bank-module.js',
+  'core/spatializer/RecipeBank.js',
   'core/spatializer/Engine.js',
   'core/medium/air-absorption.js',
   'core/medium/material-absorption.js',
@@ -42,6 +44,9 @@ const ORDER = [
   'core/texture/WindRecipe.js',
   'core/texture/RecipeVoice.js',
   'core/texture/wind-recipes.js',
+  'core/texture/WaterRecipe.js',
+  'core/texture/water-recipes.js',
+  'core/texture/WaterSplash.js',
   'core/texture/WindCreak.js',
   'core/bake/probe-contract.js',
   'core/bake/probe-field.js',
@@ -51,7 +56,8 @@ const ORDER = [
   'runtime/adapters/three-adapter.js',
   'runtime/adapters/a-sound.js',
   'runtime/ThreadedEngine.js',
-  'runtime/WindLayer.js'
+  'runtime/WindLayer.js',
+  'runtime/WaterLayer.js'
 ];
 
 for(const rel of ORDER){

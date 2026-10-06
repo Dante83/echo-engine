@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>breakwater</title>
+  <!--
+    BREAKWATER — the water recipe bench (wind-breaker's sibling, for listening rather than fitting).
+
+    It plays echo-engine's OWN code, the files the world loads, so what you hear here is what the
+    world plays. Serve the webland ROOT (peaceful-island-swim/serve.sh) and open
+      /echo-engine/tools/breakwater/
+    Built to answer "is that click the RECIPE or the RENDERER?" (Dante, 2026-10-05):
+      RENDERER  Node graph = RecipeVoice, the per-voice Web Audio graph the recipes were written
+                for. Bank = the AudioWorklet recipe bank the world now uses. Switch while it plays:
+                a click in BOTH is the recipe; in Bank only, the bank.
+      LAYERS    mute / solo each layer, with its live level — find WHICH layer it is.
+      POSITION  bank only: fixed ahead, circling (bus panning), or two near-equal voices fighting
+                over one direct panner (the case that clicked in round 5).
+      SPECTROGRAM  a click is a thin vertical line through every frequency.
+    Console: bench.play(), bench.stop(), bench.mode('node'|'bank'), bench.recipe('creek'),
+             bench.set('v', 1.4), bench.stats().
+  -->
+  <script>window.Echo = window.Echo || {};</script>
+  <script src="/echo-engine/src/js/Echo.js"></script>
+  <script src="/echo-engine/src/js/core/thread/schema.js"></script>
+  <script src="/echo-engine/src/js/core/spatializer/audio-math.js"></script>
+  <script src="/echo-engine/src/js/core/spatializer/SourceVoice.js"></script>
+  <script src="/echo-engine/src/js/core/spatializer/ReverbBus.js"></script>
+  <script src="/echo-engine/src/js/core/spatializer/VoicePool.js"></script>
+  <script src="/echo-engine/src/js/core/worklet/recipe-bank-module.js"></script>
+  <script src="/echo-engine/src/js/core/spatializer/RecipeBank.js"></script>
+  <script src="/echo-engine/src/js/core/spatializer/Engine.js"></script>
+  <script src="/echo-engine/src/js/core/texture/WindRecipe.js"></script>
+  <script src="/echo-engine/src/js/core/texture/RecipeVoice.js"></script>
+  <script src="/echo-engine/src/js/core/texture/wind-recipes.js"></script>
+  <script src="/echo-engine/src/js/core/texture/WaterRecipe.js"></script>
+  <script src="/echo-engine/src/js/core/texture/water-recipes.js"></script>
+  <style>
+    :root { --bg: #0f1318; --panel: #171d24; --line: #26303b; --text: #d6dee8; --dim: #8796a8; --accent: #6fc3ff; --warn: #ffb36b; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 ui-sans-serif, system-ui, sans-serif; }
+    header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+    .brand { font-weight: 700; font-size: 15px; margin-right: 8px; }
+    .brand span { color: var(--dim); font-weight: 400; }
+    button, select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; font: inherit; cursor: pointer; }
+    button.on, button.primary { border-color: var(--accent); color: var(--accent); }
+    .seg { display: inline-flex; } .seg button { border-radius: 0; } .seg button:first-child { border-radius: 6px 0 0 6px; } .seg button:last-child { border-radius: 0 6px 6px 0; }
+    main { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 14px; padding: 14px 16px; }
+    @media (max-width: 820px){ main { grid-template-columns: minmax(0, 1fr); } }
+    section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+    h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 8px; }
+    .row { display: grid; grid-template-columns: 34px minmax(0, 1fr) 58px; gap: 8px; align-items: center; margin: 4px 0; }
+    .row input[type=range] { width: 100%; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; color: var(--dim); }
+    table { width: 100%; border-collapse: collapse; }
+    td, th { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; font-variant-numeric: tabular-nums; }
+    th { color: var(--dim); font-weight: 500; }
+    td.db { text-align: right; width: 70px; }
+    canvas { width: 100%; height: 260px; display: block; background: #05080b; border-radius: 6px; }
+    .note { color: var(--dim); font-size: 12px; margin-top: 6px; }
+    .stat { color: var(--warn); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">breakwater <span>water recipe bench</span></div>
+    <button id="play" class="primary">Play</button>
+    <select id="recipe" aria-label="recipe"></select>
+    <div class="seg" id="mode" aria-label="renderer">
+      <button data-v="node" class="on">Node graph</button><button data-v="bank">Bank</button>
+    </div>
+    <div class="seg" id="pos" aria-label="position (bank)">
+      <button data-v="ahead" class="on">Ahead</button><button data-v="circle">Circling</button><button data-v="fight">Direct fight</button>
+    </div>
+    <label>volume <input id="vol" type="range" min="0" max="1" step="0.01" value="0.5" /></label>
+    <span id="status" class="note"></span>
+  </header>
+  <main>
+    <section>
+      <h2>Drivers</h2>
+      <div id="drivers"></div>
+      <label class="note"><input type="checkbox" id="autoS" checked /> S (surge) runs on a wave clock at period T</label>
+      <p class="note">The world sets these per voice; here you hold them still. A slider moved while playing glides, as in the world.</p>
+    </section>
+    <section>
+      <h2>Layers <span class="note">— live level at these drivers</span></h2>
+      <table><thead><tr><th>layer</th><th>noise · filter</th><th class="db">dB</th><th>mute</th><th>solo</th></tr></thead><tbody id="layers"></tbody></table>
+      <h2 style="margin-top:14px">Spectrogram <span class="note">— a click is a thin vertical line through every frequency</span></h2>
+      <canvas id="spec" width="900" height="260"></canvas>
+      <div class="note">level <span id="lvl" class="stat">—</span> · peak step <span id="step" class="stat">—</span> <span class="note">(largest sample-to-sample jump in the last second; a click spikes it)</span></div>
+    </section>
+  </main>
+  <script>
+  (function(){
+    var TX = Echo.core.texture, S = Echo.core.spatializer, T = Echo.core.thread, WT = TX.WaterRecipe;
+    var DRIVERS = {
+      Q: { min: 0, max: 30, step: 0.1, def: 1, label: 'discharge m³/s' },
+      v: { min: 0, max: 4, step: 0.01, def: 1, label: 'speed m/s' },
+      e: { min: 0, max: 1, step: 0.01, def: 0.5, label: 'energy' },
+      d: { min: 0, max: 3, step: 0.01, def: 0.3, label: 'depth m' },
+      A: { min: 1, max: 3000, step: 1, def: 100, label: 'area m² / shore m' },
+      H: { min: 0, max: 40, step: 0.1, def: 5, label: 'fall drop m' },
+      W: { min: 0, max: 3, step: 0.01, def: 0.6, label: 'wave height m' },
+      T: { min: 0.3, max: 14, step: 0.1, def: 6, label: 'wave period s' },
+      S: { min: 0, max: 1, step: 0.01, def: 0.5, label: 'surge' }
+    };
+    var state = { recipe: 'creek', mode: 'node', pos: 'ahead', drv: {}, playing: false, t0: 0 };
+    for(var k in DRIVERS) state.drv[k] = DRIVERS[k].def;
+    var el = function(id){ return document.getElementById(id); };
+    var ctx = null, out = null, analyser = null, rig = null, recipe = null, clock = { t: 0, period: 6, peak: 1 };
+
+    //--- UI ---------------------------------------------------------------------------------
+    var ids = Object.keys(WT.bundle.recipes);
+    ids.forEach(function(id){ var o = document.createElement('option'); o.value = id; o.textContent = id; el('recipe').appendChild(o); });
+    el('recipe').value = state.recipe;
+    function usedDrivers(r){
+      var used = {};
+      (r.layers || []).forEach(function(L){
+        ['amp', 'pitch'].forEach(function(f){ for(var k in (L[f] || {})) used[k] = true; });
+        if(L.onset && L.onset.on) used[L.onset.on] = true;
+        if(L.flutter && L.flutter.rateOn) used[L.flutter.rateOn] = true;
+      });
+      if(used.S) used.T = true;
+      return used;
+    }
+    function buildDrivers(){
+      var box = el('drivers'); box.innerHTML = '';
+      var used = usedDrivers(recipe);
+      Object.keys(DRIVERS).forEach(function(k){
+        if(!used[k]) return;
+        var D = DRIVERS[k], row = document.createElement('div'); row.className = 'row';
+        row.innerHTML = '<b title="' + D.label + '">' + k + '</b><input type="range" min="' + D.min + '" max="' + D.max + '" step="' + D.step + '" value="' + state.drv[k] + '" aria-label="' + D.label + '"><span class="num"></span>';
+        var inp = row.querySelector('input'), num = row.querySelector('.num');
+        var show = function(){ num.textContent = (+inp.value).toFixed(D.step < 1 ? 2 : 0); };
+        inp.oninput = function(){ state.drv[k] = +inp.value; show(); };
+        show(); box.appendChild(row);
+      });
+    }
+    function buildLayers(){
+      var tb = el('layers'); tb.innerHTML = '';
+      (recipe.layers || []).forEach(function(L, i){
+        var tr = document.createElement('tr');
+        tr.innerHTML = '<td>' + L.id + '</td><td class="note">' + (L.noise || 'white') + ' · ' + (L.filter || 'bandpass') + ' ' + L.fc + '</td><td class="db" id="db' + i + '">—</td>' +
+          '<td><input type="checkbox" aria-label="mute ' + L.id + '"></td><td><input type="checkbox" aria-label="solo ' + L.id + '"></td>';
+        var c = tr.querySelectorAll('input');
+        c[0].onchange = function(){ L.mute = c[0].checked; };
+        c[1].onchange = function(){ L.solo = c[1].checked; };
+        tb.appendChild(tr);
+      });
+    }
+    function cloneRecipe(id){ return JSON.parse(JSON.stringify(WT.bundle.recipes[id])); }
+    function setRecipe(id){ state.recipe = id; recipe = cloneRecipe(id); buildDrivers(); buildLayers(); if(state.playing) restart(); }
+    function seg(id, key, fn){
+      Array.prototype.forEach.call(el(id).querySelectorAll('button'), function(b){
+        b.onclick = function(){
+          Array.prototype.forEach.call(el(id).querySelectorAll('button'), function(x){ x.classList.toggle('on', x === b); });
+          state[key] = b.dataset.v; if(fn) fn();
+        };
+      });
+    }
+    seg('mode', 'mode', function(){ if(state.playing) restart(); });
+    seg('pos', 'pos', function(){ if(state.playing && state.mode === 'bank') restart(); });
+    el('recipe').onchange = function(){ setRecipe(el('recipe').value); };
+    el('vol').oninput = function(){ if(out) out.gain.value = +el('vol').value; };
+    el('play').onclick = function(){ state.playing ? stop() : play(); };
+
+    //--- audio ------------------------------------------------------------------------------
+    function drivers(){
+      var d = {}; for(var k in state.drv) d[k] = state.drv[k];
+      if(el('autoS').checked) d.S = clock.peak * envelope();
+      d.gain = 1;
+      return d;
+    }
+    function envelope(){
+      var rise = Math.min(0.12, 0.1 * clock.period);
+      return clock.t < rise ? clock.t / rise : Math.exp(-(clock.t - rise) / (0.22 * clock.period));
+    }
+    function ensureCtx(){
+      if(ctx) return;
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      out = ctx.createGain(); out.gain.value = +el('vol').value;
+      analyser = ctx.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0;
+      out.connect(analyser); analyser.connect(ctx.destination);
+    }
+    function start(){
+      if(state.mode === 'node'){
+        var g = ctx.createGain(); g.connect(out);
+        var v = new TX.RecipeVoice(ctx, recipe, { destination: g, model: WT });
+        rig = { kind: 'node', voice: v, node: g };
+        return Promise.resolve();
+      }
+      var eng = S.Engine.create(ctx, { maxVoices: 2, bankVoices: 8, bankDirect: state.pos === 'fight' ? 1 : 4, connectDestination: false });
+      eng.master.connect(out);
+      rig = { kind: 'bank', engine: eng, n: state.pos === 'fight' ? 2 : 1, f: null };
+      if(!eng.bank) return Promise.reject(new Error('no AudioWorklet here'));
+      return eng.bank.whenReady.then(function(){
+        if(!eng.bank.ready) throw new Error('bank failed to load');
+        rig.descs = [];
+        for(var i = 0; i < rig.n; i++){
+          var desc = { kind: 'recipe', model: 'WaterRecipe', recipe: recipe, drivers: drivers() };
+          eng.spawnTexture(i, desc); rig.descs.push(desc);
+        }
+        rig.f = new Float32Array(rig.n * T.FIELDS_PER_SOURCE);
+      });
+    }
+    function teardown(){
+      if(!rig) return;
+      if(rig.kind === 'node'){ rig.voice.stop(); var n = rig.node; setTimeout(function(){ try { n.disconnect(); } catch(e){} }, 300); }
+      else {
+        var e = rig.engine; e.freeAll();
+        setTimeout(function(){ if(e.bank) e.bank.dispose(); try { e.master.disconnect(); } catch(x){} }, 600);
+      }
+      rig = null;
+    }
+    function restart(){ teardown(); return start().catch(fail); }
+    function fail(e){ el('status').textContent = '⚠ ' + (e && e.message || e); console.error(e); }
+    function play(){
+      ensureCtx(); ctx.resume();
+      state.playing = true; el('play').textContent = 'Stop'; el('play').classList.add('on');
+      return start().then(function(){ el('status').textContent = ''; }).catch(fail);
+    }
+    function stop(){ teardown(); state.playing = false; el('play').textContent = 'Play'; el('play').classList.remove('on'); }
+
+    //Per frame: the wave clock, drivers, slots, the meters.
+    var last = performance.now(), maxStep = 0, stepWin = 0, buf = null, fbuf = null;
+    function frame(now){
+      var dt = Math.min(0.1, (now - last) / 1000); last = now;
+      clock.t += dt;
+      if(clock.t >= clock.period){ clock.t = 0; clock.period = state.drv.T * (0.75 + 0.5 * Math.random()); clock.peak = 0.55 + 0.45 * Math.random(); }
+      if(rig && recipe){
+        var d = drivers();
+        if(rig.kind === 'node') rig.voice.update(d);
+        else if(rig.f){
+          var F = T.FIELD, fps = T.FIELDS_PER_SOURCE, t = ctx.currentTime;
+          for(var i = 0; i < rig.n; i++){
+            for(var k in d) rig.descs[i].drivers[k] = d[k];
+            var b = i * fps, x = 0, z = -4, g = 0.5;
+            if(state.pos === 'circle'){ var a = t * Math.PI / 4; x = Math.sin(a) * 4; z = -Math.cos(a) * 4; }
+            //Two voices swinging ±4.5 dB against each other: they cross the bank's 6 dB direct
+            //hysteresis about twice a second, so the one direct panner changes hands — the
+            //crossfade path that clicked in round 5.
+            if(state.pos === 'fight'){ x = i ? 3 : -3; g = 0.5 * Math.pow(10, (i ? 1 : -1) * 4.5 * Math.sin(t * 6) / 20); }
+            rig.f[b + F.flags] = T.FLAG_ACTIVE | T.FLAG_LOOPING; rig.f[b + F.gain] = g;
+            rig.f[b + F.lpfCutoff] = 22050; rig.f[b + F.hpfCutoff] = 10;
+            rig.f[b + F.posX] = x; rig.f[b + F.posY] = 0; rig.f[b + F.posZ] = z;
+          }
+          rig.engine.update(rig.f, rig.n);
+        }
+        //Layer readout: the target level each layer is driven to right now.
+        var tg = {}, solo = WT.soloing(recipe);
+        (recipe.layers || []).forEach(function(L, i){
+          WT.targets(L, recipe, d, WT.bundle, solo, tg);
+          var c = el('db' + i); if(c) c.textContent = tg.amp > 0 ? (20 * Math.log10(tg.amp)).toFixed(1) : 'off';
+        });
+      }
+      if(analyser) draw();
+      requestAnimationFrame(frame);
+    }
+    var cv = el('spec'), cx = cv.getContext('2d');
+    function draw(){
+      var n = analyser.frequencyBinCount;
+      if(!fbuf){ fbuf = new Float32Array(n); buf = new Float32Array(analyser.fftSize); }
+      analyser.getFloatFrequencyData(fbuf);
+      analyser.getFloatTimeDomainData(buf);
+      var s = 0, st = 0;
+      for(var i = 0; i < buf.length; i++){ s += buf[i] * buf[i]; if(i){ var j = Math.abs(buf[i] - buf[i - 1]); if(j > st) st = j; } }
+      maxStep = Math.max(maxStep * 0.985, st); stepWin = st;
+      el('lvl').textContent = (10 * Math.log10(s / buf.length + 1e-12)).toFixed(1) + ' dBFS';
+      el('step').textContent = maxStep.toFixed(3);
+      //Scroll left 2 px, draw the new column on a LOG frequency axis (40 Hz … 20 kHz).
+      var W = cv.width, H = cv.height;
+      cx.drawImage(cv, -2, 0);
+      var ny = ctx.sampleRate / 2;
+      for(var y = 0; y < H; y++){
+        var f = 40 * Math.pow(20000 / 40, 1 - y / H), bin = Math.min(n - 1, Math.round(f / ny * n));
+        var v = Math.max(0, Math.min(1, (fbuf[bin] + 110) / 80));
+        cx.fillStyle = 'rgb(' + Math.round(255 * Math.pow(v, 1.6)) + ',' + Math.round(200 * Math.pow(v, 1.1)) + ',' + Math.round(80 + 175 * v) + ')';
+        cx.fillRect(W - 2, y, 2, 1);
+      }
+    }
+    requestAnimationFrame(frame);
+    setRecipe(state.recipe);
+
+    window.bench = {
+      play: play, stop: stop,
+      mode: function(m){ el('mode').querySelector('[data-v="' + m + '"]').click(); },
+      recipe: function(id){ el('recipe').value = id; setRecipe(id); },
+      set: function(k, v){ state.drv[k] = v; buildDrivers(); },
+      stats: function(){ return { level: el('lvl').textContent, peakStep: maxStep, mode: state.mode, recipe: state.recipe,
+                                  bank: rig && rig.engine && rig.engine.bank ? rig.engine.bank.describe() : null }; }
+    };
+  })();
+  </script>
+</body>
+</html>

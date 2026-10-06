@@ -164,13 +164,16 @@ Echo.core.texture = Echo.core.texture || {};
   RecipeVoice.MOD_BASE_HZ = MOD_BASE_HZ;
 
   //--- the voice ---------------------------------------------------------------------------
-  //opts: { destination: AudioNode (required), bundle, tau, startAt }
+  //opts: { destination: AudioNode (required), bundle, model, tau, startAt }
+  //`model` is the module that turns drivers into targets: WindRecipe (the default) or anything
+  //with the same targets/soloing/bundle contract — WaterRecipe plays through this same voice.
   function RecipeVoice(ctx, recipe, opts){
     opts = opts || {};
     this.ctx = ctx;
     this.recipe = recipe;
     this.destination = opts.destination;
-    this.bundle = opts.bundle || null;     //null = read WindRecipe.bundle on every update
+    this.model = opts.model || null;       //null = WindRecipe
+    this.bundle = opts.bundle || null;     //null = read the model's bundle on every update
     this.tau = opts.tau > 0 ? opts.tau : TAU;
     this.layers = [];
     this._t = {};
@@ -260,12 +263,12 @@ Echo.core.texture = Echo.core.texture || {};
     teardown(n, t + 0.2);
   };
 
-  //drivers: { U, Ufree, gain }. Re-reads the recipe every call: mutate it and call again.
+  //drivers: whatever the model reads (WindRecipe: { U, Umean, Ufree, gain }). Re-reads the recipe every call: mutate it and call again.
   //`when` (optional, audio-clock seconds) schedules the glide in the future instead of now —
   //an offline render can lay down a whole gust curve before it starts, with no suspend().
   RecipeVoice.prototype.update = function(drv, when){
     if(this._stopped || !this.recipe) return this;
-    var WR = T.WindRecipe;
+    var WR = this.model || T.WindRecipe;
     var bundle = this.bundle || WR.bundle;
     this._sync();
     var L = this.recipe.layers || [], ctx = this.ctx, tau = this.tau;

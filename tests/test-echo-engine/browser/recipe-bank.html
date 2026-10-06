@@ -1,0 +1,101 @@
+<!doctype html>
+<html>
+  <!--
+    RECIPE BANK in a REAL BROWSER: the things node-web-audio-api cannot vouch for — Chrome's
+    addModule from a Blob URL, a 16-channel AudioWorklet output split into HRTF panners, the
+    class-syntax processor. An OfflineAudioContext (no user gesture needed) renders 64 creek
+    voices through the real Engine; the verdict lands in #out and document.title.
+    Serve webland/ (peaceful-island-swim/serve.sh) and open
+      /echo-engine/tests/test-echo-engine/browser/recipe-bank.html
+    Headless: google-chrome --headless=new --virtual-time-budget=30000 --dump-dom <url>
+  -->
+  <head>
+    <meta charset="utf-8"><title>recipe bank: running</title>
+    <script>window.Echo = window.Echo || {};</script>
+    <script src="/echo-engine/src/js/core/version.js"></script>
+    <script src="/echo-engine/src/js/core/thread/schema.js"></script>
+    <script src="/echo-engine/src/js/core/thread/RingBuffer.js"></script>
+    <script src="/echo-engine/src/js/core/thread/ParamTransport.js"></script>
+    <script src="/echo-engine/src/js/core/thread/env.js"></script>
+    <script src="/echo-engine/src/js/core/spatializer/audio-math.js"></script>
+    <script src="/echo-engine/src/js/core/spatializer/SourceVoice.js"></script>
+    <script src="/echo-engine/src/js/core/spatializer/ReverbBus.js"></script>
+    <script src="/echo-engine/src/js/core/spatializer/VoicePool.js"></script>
+    <script src="/echo-engine/src/js/core/worklet/recipe-bank-module.js"></script>
+    <script src="/echo-engine/src/js/core/spatializer/RecipeBank.js"></script>
+    <script src="/echo-engine/src/js/core/spatializer/Engine.js"></script>
+    <script src="/echo-engine/src/js/core/medium/air-absorption.js"></script>
+    <script src="/echo-engine/src/js/core/medium/material-absorption.js"></script>
+    <script src="/echo-engine/src/js/core/medium/underwater.js"></script>
+    <script src="/echo-engine/src/js/core/conditions/Conditions.js"></script>
+    <script src="/echo-engine/src/js/core/los/LineOfSight.js"></script>
+    <script src="/echo-engine/src/js/core/masks/CoverageMask.js"></script>
+    <script src="/echo-engine/src/js/core/emitters/Emitter.js"></script>
+    <script src="/echo-engine/src/js/core/emitters/PointEmitter.js"></script>
+    <script src="/echo-engine/src/js/core/emitters/ConeEmitter.js"></script>
+    <script src="/echo-engine/src/js/core/emitters/AreaEmitter.js"></script>
+    <script src="/echo-engine/src/js/core/emitters/LineEmitter.js"></script>
+    <script src="/echo-engine/src/js/core/emitters/ListenerAttachedEmitter.js"></script>
+    <script src="/echo-engine/src/js/core/ecotope/EcotopeEngine.js"></script>
+    <script src="/echo-engine/src/js/runtime/EcotopeHost.js"></script>
+    <script src="/echo-engine/src/js/core/playlist/Playlist.js"></script>
+    <script src="/echo-engine/src/js/runtime/PlaylistHost.js"></script>
+    <script src="/echo-engine/src/js/core/texture/GrainGraph.js"></script>
+    <script src="/echo-engine/src/js/core/texture/TextureStats.js"></script>
+    <script src="/echo-engine/src/js/core/texture/WindRecipe.js"></script>
+    <script src="/echo-engine/src/js/core/texture/RecipeVoice.js"></script>
+    <script src="/echo-engine/src/js/core/texture/wind-recipes.js"></script>
+    <script src="/echo-engine/src/js/core/texture/WaterRecipe.js"></script>
+    <script src="/echo-engine/src/js/core/texture/water-recipes.js"></script>
+    <script src="/echo-engine/src/js/core/texture/WaterSplash.js"></script>
+    <script src="/echo-engine/src/js/core/texture/WindCreak.js"></script>
+    <script src="/echo-engine/src/js/core/bake/probe-contract.js"></script>
+    <script src="/echo-engine/src/js/core/bake/probe-field.js"></script>
+    <script src="/echo-engine/src/js/core/worker/PhysicsResolver.js"></script>
+    <script src="/echo-engine/src/js/core/worklet/SnapshotReader.js"></script>
+    <script src="/echo-engine/src/js/runtime/streaming/SoundscapeStreamer.js"></script>
+    <script src="/echo-engine/src/js/runtime/adapters/three-adapter.js"></script>
+    <script src="/echo-engine/src/js/runtime/adapters/a-sound.js"></script>
+    <script src="/echo-engine/src/js/runtime/ThreadedEngine.js"></script>
+    <script src="/echo-engine/src/js/runtime/WindLayer.js"></script>
+    <script src="/echo-engine/src/js/runtime/WaterLayer.js"></script>
+  </head>
+  <body>
+    <pre id="out">running…</pre>
+    <script>
+    (async function(){
+      var out = document.getElementById('out'), lines = [];
+      function say(s){ lines.push(s); out.textContent = lines.join('\n'); }
+      try {
+        var S = Echo.core.spatializer, T = Echo.core.thread, WT = Echo.core.texture.WaterRecipe;
+        //?n=voices&direct=K (defaults 64 / 12) — for measuring what the direct tier costs here.
+        var q = new URLSearchParams(location.search);
+        var SR = 48000, N = +(q.get('n') || 64), K = q.get('direct') == null ? 12 : +q.get('direct');
+        var ctx = new OfflineAudioContext(2, SR * 2, SR);
+        var eng = S.Engine.create(ctx, { maxVoices: 4, bankVoices: 256, bankDirect: K });
+        if(!eng.bank) throw new Error('no bank (AudioWorklet unsupported?)');
+        await eng.bank.whenReady;
+        if(!eng.bank.ready) throw new Error('bank failed: ' + (eng.bank.failed && eng.bank.failed.message));
+        var fps = T.FIELDS_PER_SOURCE, f = new Float32Array(N * fps);
+        for(var i = 0; i < N; i++){
+          eng.spawnTexture(i, { kind: 'recipe', model: 'WaterRecipe', recipe: WT.recipeFor('creek'), drivers: { v: 1, d: 0.3, A: 100, gain: 1 } });
+          var b = i * fps; f[b + T.FIELD.flags] = T.FLAG_ACTIVE | T.FLAG_LOOPING; f[b + T.FIELD.gain] = 0.03;
+          f[b + T.FIELD.lpfCutoff] = 12000; f[b + T.FIELD.hpfCutoff] = 10;
+          f[b + T.FIELD.posX] = Math.sin(i) * 6; f[b + T.FIELD.posZ] = Math.cos(i) * 6;
+        }
+        eng.update(f, N); eng.bank.pump(true);
+        var t0 = performance.now(), buf = await ctx.startRendering(), ms = performance.now() - t0;
+        var L = buf.getChannelData(0), R = buf.getChannelData(1), sl = 0, sr = 0, bad = 0;
+        for(var j = SR; j < L.length; j++){ sl += L[j] * L[j]; sr += R[j] * R[j]; if(!(L[j] === L[j]) || Math.abs(L[j]) > 4) bad++; }
+        var rl = Math.sqrt(sl / (L.length - SR)), rr = Math.sqrt(sr / (R.length - SR));
+        say('bank: ' + JSON.stringify(eng.bank.describe()));
+        say('rms L ' + rl.toExponential(2) + '  R ' + rr.toExponential(2) + '  bad samples ' + bad);
+        say('render ' + ms.toFixed(0) + ' ms for 2 s of ' + N + ' voices = ' + (ms / 20).toFixed(1) + ' % of real time');
+        var pass = rl > 1e-4 && rr > 1e-4 && bad === 0 && eng.bank.describe().rendered === N && eng.bank.describe().direct === Math.min(K, N);
+        say(pass ? 'PASS' : 'FAIL');
+        document.title = 'recipe bank: ' + (pass ? 'PASS' : 'FAIL');
+      } catch(e){ say('FAIL ' + (e && e.stack || e)); document.title = 'recipe bank: FAIL'; }
+    })();
+    </script>
+  </body>
+</html>
