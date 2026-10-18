@@ -39,6 +39,8 @@ Echo.core.emitters = Echo.core.emitters || {};
     this.refDistance = opts.refDistance == null ? 1 : opts.refDistance;
     this.maxDistance = opts.maxDistance == null ? 10000 : opts.maxDistance;
     this.rolloff = opts.rolloff == null ? 1 : opts.rolloff;
+    //Metres of source, for distanceModel 'line' (audio-math.distanceGain).
+    this.sourceLength = opts.sourceLength == null ? 0 : opts.sourceLength;
     this.playbackRate = opts.playbackRate == null ? 1 : opts.playbackRate;
   }
 
@@ -57,7 +59,7 @@ Echo.core.emitters = Echo.core.emitters || {};
   //env: { air, material } — optional medium hints (see medium/*).
   Emitter.prototype._writeCommon = function(out, base, local, dist, env){
     var T = Echo.core.thread, F = T.FIELD, S = Echo.core.spatializer, MED = Echo.core.medium;
-    var distGain = S.distanceGain(this.distanceModel, dist, this.refDistance, this.maxDistance, this.rolloff);
+    var distGain = S.distanceGain(this.distanceModel, dist, this.refDistance, this.maxDistance, this.rolloff, this.sourceLength);
 
     //LPF: take the darker of air absorption over distance and the material high-band hint.
     var lpf = 22050, reverbSend = (env && env.reverbSend) || 0;
@@ -108,7 +110,8 @@ Echo.core.emitters = Echo.core.emitters || {};
       assetId: entry.assetId, volume: entry.volume, loop: entry.loop, muted: entry.muted,
       dry: entry.dry, inMedium: entry.inMedium,
       refDistance: entry.refDistance, maxDistance: entry.maxDistance,
-      rolloff: entry.rolloff, distanceModel: entry.distanceModel, playbackRate: entry.playbackRate,
+      rolloff: entry.rolloff, distanceModel: entry.distanceModel, sourceLength: entry.sourceLength,
+      playbackRate: entry.playbackRate,
       position: entry.position ? vec(entry.position) : undefined
     };
     switch(entry.kind){

@@ -245,15 +245,16 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       return this._api;
     },
 
-    //Once, when the land is found: its heights become the terrain line of sight's sampler and
-    //the water layer's (surf reads depth off them). ⚠ NaN for unstreamed ground, NOT the
-    //default 0: 0 is sea level, and a wall of "sea-level ground" at every unloaded tile edge
-    //would occlude half the island.
+    //Once, when the land is found: its heights become the terrain line of sight's sampler, the
+    //water layer's (surf reads depth off them) and the wind layer's (the lee at your ears).
+    //⚠ NaN for unstreamed ground, NOT the default 0: 0 is sea level, and a wall of "sea-level
+    //ground" at every unloaded tile edge would occlude half the island.
     _adoptTerrain: function(api){
       if(typeof api.getHeightAt !== 'function') return;
       var heightAt = function(x, z){ return api.getHeightAt(x, z, NaN); };
       if(this.data.terrainOcclusion && this.adapter && !this.adapter.heightAt) this.adapter.heightAt = heightAt;
       if(this.water) this.water.heightAt = heightAt;
+      if(this.wind) this.wind.heightAt = heightAt;   //the near-ground lee at your ears
     },
 
     //Asset resolver for ecotope one-shots (cached buffer, kick a fetch if missing).
@@ -298,7 +299,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         //for the layer's level compression to divide by. Driving it from the mean alone is a
         //steady roar, which is exactly what it sounded like.
         var loc = typeof api.getWindAt === 'function' ? api.getWindAt(p.x, p.z) : null;
-        if(st) this.wind.setEar(st, this.adapter.listenerFwd, loc && loc.speed >= 0 ? loc.speed : null);
+        if(st) this.wind.setEar(st, this.adapter.listenerFwd, loc && loc.speed >= 0 ? loc.speed : null, loc);
       }
       this.wind.tick(dtMs);
       //The creak needs the audio clock (to know when a one-shot has finished) and the context

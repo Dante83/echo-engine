@@ -139,6 +139,12 @@ Echo.core.worker = Echo.core.worker || {};
       if(this.env) this.env.arrival = av;
     }
 
+    //Wall clock for what eases over time (line of sight): resolve runs on the host's timer.
+    var now = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
+    var dt = this._lastResolve ? now - this._lastResolve : 0.016;
+    this._lastResolve = now;
+    if(dt > 0.25) dt = 0.25;
+
     snapshot.beginWrite();                                //→ odd seq (SAB); no-op (local)
     for(var s = 0; s < max; s++) floats[s * fps + flagIdx] = 0;   //mark all inactive
     for(var i = 0; i < ems.length; i++){
@@ -152,9 +158,9 @@ Echo.core.worker = Echo.core.worker || {};
         src.x = floats[base + F.posX] + lp.x; src.y = floats[base + F.posY] + lp.y; src.z = floats[base + F.posZ] + lp.z;
         var occ = PF.occlusionDelta(pf, probe, src, this._occScratch || (this._occScratch = {}));
         if(losOn){
-          LOS.applyBands(occ, LOS.bandsFor(lp, src,
-            { heightAt: this.heightAt, boxes: this.losBoxes, samples: this.losSamples },
-            this._losScratch || (this._losScratch = {})));
+          //Cached and smoothed per slot, exactly as SceneAdapter does (LineOfSight.track).
+          LOS.applyBands(occ, LOS.track(this._los || (this._los = {}), e.id, lp, src,
+            { heightAt: this.heightAt, boxes: this.losBoxes, samples: this.losSamples }, now, dt));
         }
         PF.applySlot(floats, base, occ, probe);
       }

@@ -79,6 +79,10 @@ Echo.core.los = Echo.core.los || {};
   //produce a box at all — a-land's ObjectLibrary.acousticsOf returns null and they're skipped.)
   var SOLID = { low: 0, mid: 0, high: 0 };
 
+  //Terrain march spacing, and its cap (a 600 m sightline at 4 m). The adapter asks at ~10 Hz per
+  //source, not per frame, so this costs less than the old 24 samples at 60 Hz.
+  var STEP_M = 4, MAX_SAMPLES = 150;
+  L.STEP_M = STEP_M;
   L.GRAZE_M = GRAZE_M;
   L.OBJECT_REF_THICKNESS_M = OBJECT_REF_THICKNESS_M;
 
@@ -101,6 +105,10 @@ Echo.core.los = Echo.core.los || {};
     var dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
     var flat = Math.sqrt(dx * dx + dz * dz);
     if(flat < 1e-3) return out;                   //stacked vertically: no ground between
+    //`samples` is a MINIMUM: the march is at most STEP_M apart. 24 over a 400 m sightline is a
+    //sample every 17 m, which steps clean over a dune ridge on one frame and lands on it the next.
+    var need = Math.ceil(flat / STEP_M);
+    if(need > n) n = need > MAX_SAMPLES ? MAX_SAMPLES : need;
 
     //Find the CREST: the sample that rises furthest above the straight line. That single
     //point is the diffracting edge Maekawa's model is written for.
@@ -252,6 +260,32 @@ Echo.core.los = Echo.core.los || {};
     if(out.high > 1) out.high = 1;
     return out;
   };
+
+  //THE PER-FRAME ANSWER, per source: bandsFor recomputed at ~10 Hz and SMOOTHED between.
+  //Measured running to the sea on island-sholes: asked fresh every frame, terrain LOS stepped by
+  //up to 8 dB frame to frame — the sightline slides with you, and a narrow dune ridge is caught
+  //on one frame and missed on the next. Occlusion that changes as you move is continuous in the
+  //world; a step is the sampler. Metre spacing (STEP_M) finds the crest; this keeps that cost
+  //off the 60 Hz path and eases between answers instead of jumping to them.
+  //  cache   the caller's own object, keyed by `id` (a source slot)
+  //  now/dt  the caller's clock, seconds
+  //Returns {low, mid, high}. A new id, or a source that jumped LOS_SNAP_M (a reused slot),
+  //starts at its own answer. `L.forget(cache, id)` when a slot is freed.
+  var LOS_PERIOD_S = 0.1, LOS_TAU_S = 0.25, LOS_SNAP_M = 20;
+  L.track = function(cache, id, a, b, opts, now, dt){
+    var st = cache[id];
+    var fresh = !st || (b.x - st.x) * (b.x - st.x) + (b.z - st.z) * (b.z - st.z) > LOS_SNAP_M * LOS_SNAP_M;
+    if(fresh) st = cache[id] = { x: b.x, z: b.z, at: 0, low: 0, mid: 0, high: 0, t: {} };
+    if(fresh || now - st.at >= LOS_PERIOD_S){
+      st.at = now; st.x = b.x; st.z = b.z;
+      L.bandsFor(a, b, opts, st.t);
+    }
+    if(fresh){ st.low = st.t.low; st.mid = st.t.mid; st.high = st.t.high; return st; }
+    var k = 1 - Math.exp(-(dt > 0 ? dt : 0.016) / LOS_TAU_S);
+    st.low += (st.t.low - st.low) * k; st.mid += (st.t.mid - st.mid) * k; st.high += (st.t.high - st.high) * k;
+    return st;
+  };
+  L.forget = function(cache, id){ if(cache) delete cache[id]; };
 
   //Fold line-of-sight bands into the per-band Δ-enclosure occlusion the probe field produces,
   //IN PLACE. Max per band: the two describe different geometry and the louder claim wins.

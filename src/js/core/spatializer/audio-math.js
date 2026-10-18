@@ -15,7 +15,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   //--- distance attenuation models (mirror PannerNode's, so we can pre-compute
   //gains for non-Panner paths and assert them in tests against analytic truth) ---
   //ref = reference distance (full gain), max = clamp distance, rolloff = falloff rate.
-  S.distanceGain = function(model, distance, ref, max, rolloff){
+  //`length` is used by 'line' only (see lineIntensity).
+  S.distanceGain = function(model, distance, ref, max, rolloff, length){
     ref = ref || 1; max = max || 10000; rolloff = (rolloff == null) ? 1 : rolloff;
     var d = S.clamp(distance, ref, max);
     switch(model){
@@ -23,11 +24,24 @@ Echo.core.spatializer = Echo.core.spatializer || {};
         return 1 - rolloff * (d - ref) / (max - ref);
       case 'exponential':
         return Math.pow(d / ref, -rolloff);
+      case 'line':
+        //A FINITE LINE SOURCE of `length` metres, heard broadside from its middle: a stretch of
+        //beach, a lake bank. No PannerNode equivalent. Within ~length/π of it the level falls
+        //3 dB per doubling (cylindrical spreading); well beyond, 6 dB (it has become a point).
+        //⚠ The inverse law on a voice that stands for 100 m of breakers put surf 6 dB too quiet
+        //at 100 m and ~9 dB at 250 m, which is the whole of "the wind drowns the sea".
+        if(!(length > 0)) return ref / d;
+        return Math.sqrt(lineIntensity(d, length) / lineIntensity(ref, length));
       case 'inverse':
       default:
         return ref / (ref + rolloff * (d - ref));
     }
   };
+
+  //Intensity at perpendicular distance d from the midpoint of a uniform line of length L, up to
+  //a constant: ∫ dx / (d² + x²) over ±L/2 = (2/d)·atan(L/2d). Tends to L/d² (a point) as L → 0
+  //and to π/d (an infinite line) as L → ∞.
+  function lineIntensity(d, L){ return Math.atan(L / (2 * d)) / d; }
 
   //--- geometry ---------------------------------------------------------------
   //Listener-local azimuth (rad, 0 = front, +right) / elevation (rad) / distance →

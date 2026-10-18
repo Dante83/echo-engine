@@ -60,6 +60,19 @@ Echo.runtime = Echo.runtime || {};
   //Emission height above the surface a source list gives (see HEIGHT in the header). A fall
   //radiates from its whole sheet and spray cloud, not the plunge pool's surface.
   var LIFT_M = { surf: 1, lap: 0.3 };
+  //CONTINUITY. a-land's source lists are bins around the LISTENER, so they turn over as you
+  //move: on island-sholes, running at 5 m/s from the hills to the sea, a surf voice was freed
+  //and another spawned about once a second (a hit crossing a ring edge re-keys its bin; the
+  //4-voice budget re-ranks), each a 40 ms cut against a 20 ms start, and every 3 m re-scan
+  //moved a bin's centroid by up to 10 dB worth of distance in one frame. That is "sometimes you
+  //hear it and sometimes you don't". So a voice FADES in and out (equal power, so a re-keyed
+  //bin crossfades with its successor at constant level), one that comes back while fading
+  //keeps its voice, and position and beach length GLIDE rather than snap.
+  var PRESENCE_IN_S = 1.0;
+  var PRESENCE_OUT_S = 1.0;
+  var GLIDE_S = 0.5;
+  //Surf and lap voices each stand for a stretch of shore (driver A, metres): a line source.
+  var LINE_CLS = { surf: 1, lap: 1 };
   var LIFT_MOVING_M = 1;
   var FALL_LIFT_OF_DROP = 0.6;
   //Where the surge is read: seaward of the waterline a surf voice sits on (the inner surf zone,
@@ -260,13 +273,15 @@ Echo.runtime = Echo.runtime || {};
       rec = this.entries[k];
       var recipe = R.recipeFor(s.cls);
       if(rec){
-        rec.entry.position.x = s.x; rec.entry.position.y = emitY(s); rec.entry.position.z = s.z;
+        //Moved by tick(), which glides it there (see CONTINUITY).
         rec.src = s;
         rec.desc.recipe = recipe;
+        rec.leaving = false;            //back before it faded out: the same voice, no restart
         continue;
       }
       var desc = { kind: 'recipe', model: 'WaterRecipe', cls: s.cls, recipe: recipe,
                    drivers: this._drive({}, s) };
+      desc.drivers.gain = 0;            //presence 0: tick() fades it in
       var entry = {
         id: 'water:' + k,
         kind: 'point',
@@ -278,13 +293,15 @@ Echo.runtime = Echo.runtime || {};
         position: { x: s.x, y: emitY(s), z: s.z },
         textureDesc: desc
       };
-      this.entries[k] = { entry: entry, desc: desc, src: s };
+      if(LINE_CLS[s.cls]){ entry.distanceModel = 'line'; entry.sourceLength = Math.max(0, num(s.A, 0)); }
+      this.entries[k] = { entry: entry, desc: desc, src: s, presence: 0, leaving: false,
+                          A: Math.max(0, num(s.A, 0)) };
       this.adapter.extraEmitters.push(entry);
     }
+    //Gone from the list: fade out (tick drops it at silence) rather than cut.
     for(k in this.entries){
       if(!this.entries.hasOwnProperty(k) || seen[k]) continue;
-      this._drop(this.entries[k].entry);
-      delete this.entries[k];
+      this.entries[k].leaving = true;
     }
     this._n = sources.length;
     return this;
@@ -295,17 +312,31 @@ Echo.runtime = Echo.runtime || {};
     if(at >= 0) arr.splice(at, 1);
   };
 
-  //Per frame: re-drive every live voice from its source (allocation-free).
+  //Per frame: fade, glide and re-drive every live voice from its source (allocation-free).
   WaterLayer.prototype.tick = function(dt){
     if(!this.enabled) return this;
+    var fdt = dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016;
+    var kg = 1 - Math.exp(-fdt / GLIDE_S);
     for(var k in this.entries){
       if(!this.entries.hasOwnProperty(k)) continue;
-      var rec = this.entries[k];
-      this._drive(rec.desc.drivers, rec.src);
-      if(rec.src.cls === 'surf' || rec.src.cls === 'lap'){
-        var sdt = dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016, drv = rec.desc.drivers;
-        drv.S = this._surge(rec, sdt);
-        drv.Sn = this._crests(rec, drv.S, sdt);
+      var rec = this.entries[k], s = rec.src, drv = rec.desc.drivers;
+      if(rec.leaving){
+        rec.presence -= fdt / PRESENCE_OUT_S;
+        if(rec.presence <= 0){ this._drop(rec.entry); delete this.entries[k]; continue; }
+      } else {
+        if(rec.presence < 1) rec.presence = Math.min(1, rec.presence + fdt / PRESENCE_IN_S);
+        //A leaving voice holds where it was; a live one glides to where its source now is.
+        var P = rec.entry.position;
+        P.x += (s.x - P.x) * kg; P.y += (emitY(s) - P.y) * kg; P.z += (s.z - P.z) * kg;
+        rec.A += (Math.max(0, num(s.A, rec.A)) - rec.A) * kg;
+        if(LINE_CLS[s.cls]) rec.entry.sourceLength = rec.A;
+      }
+      this._drive(drv, s);
+      drv.A = rec.A;
+      drv.gain *= Math.sin(rec.presence * Math.PI / 2);
+      if(s.cls === 'surf' || s.cls === 'lap'){
+        drv.S = this._surge(rec, fdt);
+        drv.Sn = this._crests(rec, drv.S, fdt);
       }
     }
     return this;

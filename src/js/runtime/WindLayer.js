@@ -31,6 +31,34 @@ Echo.runtime = Echo.runtime || {};
   //tight inverse law on a big diffuse thing makes it lurch as you walk.
   var REF_DIST_M = 8;
   var MAX_DIST_M = 400;
+  //A source that joins or leaves the list FADES (equal power) rather than starting on a 20 ms
+  //ramp and stopping on a 40 ms one; one that returns while fading keeps its voice. The keys are
+  //stable, but the list is still a budget around a moving listener, and its edge moves with you.
+  //Same rule as WaterLayer's CONTINUITY, where it was measured.
+  var PRESENCE_IN_S = 1.0;
+  var PRESENCE_OUT_S = 1.0;
+
+  //THE LEE OF THE NEAR GROUND, for the wind on your head (2026-10-17). a-land's field shelters
+  //at its own scale — shelterAt looks 60–240 m upwind — so a road cut, a bank or a wall a few
+  //metres from you was invisible to it: in greenfield's 5 m cuts the ear roared as on a ridge.
+  //Here: march UPWIND along the local wind, find ground standing above the ear, and measure it
+  //the way windbreaks are measured — distance in barrier heights. Full shelter within
+  //LEE_FULL_H heights, recovered by LEE_RECOVER_H (a solid barrier's wake). Two things are
+  //NOT barriers, and both fall out of the geometry rather than a special case:
+  //  · the hillside's own slope (measured LEE_BASE_M upwind and subtracted): a constant slope,
+  //    or a road climbing at 8 %, shelters nothing;
+  //  · a cut with the wind running ALONG it: the upwind march runs down the road and never
+  //    meets a bank, so a channelled wind keeps its full speed, as it does in a street canyon.
+  //And between the two, only the part of the wind blowing INTO the bank is sheltered: a bank
+  //is found along the upwind march, its face's orientation read off the terrain gradient, and
+  //the along-face component passes untouched. Without that, a wind 15° off a cut's axis (97 %
+  //of it running down the road) came out half-sheltered on greenfield's roads.
+  //The wind's direction swings with every gust, so the answer is eased (LEE_TAU_S).
+  var LEE_REACH_M = 40, LEE_BASE_M = 60, LEE_FULL_H = 2, LEE_RECOVER_H = 12;
+  //The ear's speed in full lee, as a fraction: the floor of a street canyon in a cross wind runs
+  //0.3–0.5 of the speed above it.
+  var LEE_MAX = 0.6;
+  var LEE_PERIOD_S = 0.25, LEE_TAU_S = 1.0;
 
   function WindLayer(opts){
     opts = opts || {};
@@ -49,6 +77,9 @@ Echo.runtime = Echo.runtime || {};
     //TWO of them, left and right. See setEar.
     this._ears = null;                 //[{ entry, desc }] or null
     this._n = 0;
+    //Terrain sampler (x, z) → y, NaN unknown: the near-ground lee (see leeAt). Optional.
+    this.heightAt = opts.heightAt || null;
+    this._lee = 0; this._leeTarget = 0; this._leeAt = -Infinity; this._clock = 0;
   }
 
   function WR(){ return Echo.core.texture && Echo.core.texture.WindRecipe; }
@@ -80,6 +111,48 @@ Echo.runtime = Echo.runtime || {};
     var a = +amount;
     this._submerged = (a === a && a > 0) ? (a > 1 ? 1 : a) : 0;
     return this;
+  };
+
+  //How sheltered an ear at (x, earY, z) is from a wind arriving from (upx, upz) (unit, pointing
+  //UPWIND), 0 open … 1 full lee. Pure apart from the sampler. See THE LEE at the top.
+  WindLayer.prototype.leeAt = function(x, earY, z, upx, upz){
+    var H = this.heightAt;
+    if(typeof H !== 'function') return 0;
+    var h0 = H(x, z);
+    if(!(h0 === h0)) return 0;
+    var e = earY - h0;
+    if(!(e > 0.3)) e = 0.3;
+    var hb = H(x + upx * LEE_BASE_M, z + upz * LEE_BASE_M);
+    //Only a RISING hillside is subtracted: ground falling away upwind would otherwise turn the
+    //near side of a rounded hilltop into a "barrier".
+    var g = (hb === hb && hb > h0) ? (hb - h0) / LEE_BASE_M : 0;
+    var best = 0, faceD = 0, faceStep = 0, hPrev = h0, dPrev = 0, bestFace = 0;
+    for(var d = 1; d <= LEE_REACH_M; d += d < 10 ? 1 : 2){
+      var h = H(x + upx * d, z + upz * d);
+      if(!(h === h)) continue;
+      //The face: the steepest climb on the way out (where the bank actually stands).
+      var step = (h - hPrev) / (d - dPrev);
+      if(step > faceStep){ faceStep = step; faceD = (d + dPrev) * 0.5; }
+      hPrev = h; dPrev = d;
+      var rise = h - h0 - g * d - e;            //metres the barrier stands above the ear
+      if(!(rise > 0)) continue;
+      var xh = d / rise;
+      var b = xh <= LEE_FULL_H ? 1 : 1 - (xh - LEE_FULL_H) / (LEE_RECOVER_H - LEE_FULL_H);
+      if(!(b > 0)) continue;
+      b *= rise / (rise + 1);                   //a lip a hand above the ear is not a wall
+      if(b > best){ best = b; bestFace = faceD; }
+    }
+    if(!(best > 0)) return 0;
+    //How squarely the wind meets that face: |upwind · face normal|, the normal being the
+    //terrain's uphill direction there.
+    var fx = x + upx * bestFace, fz = z + upz * bestFace;
+    var gx = H(fx + 1, fz) - H(fx - 1, fz), gz = H(fx, fz + 1) - H(fx, fz - 1);
+    var gl = Math.sqrt(gx * gx + gz * gz);
+    var c = (gl === gl && gl > 1e-6) ? Math.abs(upx * gx + upz * gz) / gl : 1;
+    //Only the component INTO the face is slowed; the speed that is left, as a lee 0..1.
+    var slow = 1 - LEE_MAX * best;
+    var left = Math.sqrt(1 - c * c + c * c * slow * slow);
+    return (1 - left) / LEE_MAX;
   };
 
   //Write a source's current wind into its descriptor's drivers. In place: the running voice
@@ -118,10 +191,12 @@ Echo.runtime = Echo.runtime || {};
         rec.src = s;
         //A re-installed bundle (the bench, a world override) lands on the next control tick.
         rec.desc.recipe = recipe;
+        rec.leaving = false;            //back before it faded out: the same voice, no restart
         continue;
       }
       var desc = { kind: 'recipe', cls: s.cls, recipe: recipe,
                    drivers: this._drive({}, s.speedMs, s.gain, s.speedMeanMs) };
+      desc.drivers.gain = 0;            //presence 0: tick() fades it in
       var entry = {
         id: 'wind:' + k,
         kind: 'point',
@@ -133,17 +208,14 @@ Echo.runtime = Echo.runtime || {};
         position: { x: s.x, y: s.y, z: s.z },
         textureDesc: desc
       };
-      this.entries[k] = { entry: entry, desc: desc, src: s };
+      this.entries[k] = { entry: entry, desc: desc, src: s, presence: 0, leaving: false };
       this.adapter.extraEmitters.push(entry);
     }
 
-    //Drop what has gone.
+    //Gone from the list: fade out (tick drops it at silence) rather than cut.
     for(k in this.entries){
       if(!this.entries.hasOwnProperty(k) || seen[k]) continue;
-      var dead = this.entries[k].entry;
-      var arr = this.adapter.extraEmitters, at = arr.indexOf(dead);
-      if(at >= 0) arr.splice(at, 1);
-      delete this.entries[k];
+      this.entries[k].leaving = true;
     }
     this._n = sources.length;
     return this;
@@ -159,17 +231,32 @@ Echo.runtime = Echo.runtime || {};
   //speed to both, or it divides straight back out.
   //
   //`facing` is the listener's forward vector; `dirDeg` the bearing the wind comes FROM.
-  WindLayer.prototype.setEar = function(state, facing, localSpeed){
+  //`localDir`, optional, is the local wind VECTOR at the ear ({x, z}, blowing toward it —
+  //a-land's getWindAt): channelled by the terrain and swinging with each gust, so it is the
+  //better answer to "which way is the wind going here" whenever it is there.
+  WindLayer.prototype.setEar = function(state, facing, localSpeed, localDir){
     if(!this.adapter || !state) return this;
     var R = WR();
     if(!R) return this;
     this.setState(state);
     var U = localSpeed > 0 ? localSpeed : (state.speedMs > 0 ? state.speedMs : 0);
 
-    //Angle between where the head points and where the wind is going. `dirDeg` is the bearing
-    //it comes FROM, so the direction it travels is +180°, and north is -z in this repo.
-    var toRad = (state.dirDeg + 180) * Math.PI / 180;
-    var wx = Math.sin(toRad), wz = -Math.cos(toRad);
+    //Where the wind is going. a-land's field blows TOWARD (−sin θ, −cos θ) for a FROM-bearing θ
+    //(core/wind-field windAt), and this has to agree with it or the windward ear is the wrong one.
+    //⚠ It used +cos: z mirrored, so any wind not due east or west roared in the wrong ear.
+    var rad = state.dirDeg * Math.PI / 180;
+    var wx = -Math.sin(rad), wz = -Math.cos(rad);
+    if(localDir){
+      var ll = Math.sqrt(localDir.x * localDir.x + localDir.z * localDir.z);
+      if(ll > 1e-3){ wx = localDir.x / ll; wz = localDir.z / ll; }
+    }
+    //The near-ground lee (see THE LEE): re-marched at LEE_PERIOD_S on tick's clock, eased there.
+    var lp = this.adapter.listenerPos;
+    if(this.heightAt && lp && this._clock - this._leeAt >= LEE_PERIOD_S){
+      this._leeAt = this._clock;
+      this._leeTarget = this.leeAt(lp.x, lp.y, lp.z, -wx, -wz);
+    }
+    U *= 1 - LEE_MAX * this._lee;
     var fx = facing ? facing.x : 0, fz = facing ? facing.z : -1;
     var fl = Math.sqrt(fx * fx + fz * fz) || 1;
     fx /= fl; fz /= fl;
@@ -267,7 +354,7 @@ Echo.runtime = Echo.runtime || {};
     if(live.length >= CREAK_MAX_LIVE) return this;
 
     for(var k in this.entries){
-      if(!this.entries.hasOwnProperty(k)) continue;
+      if(!this.entries.hasOwnProperty(k) || this.entries[k].leaving) continue;
       var s = this.entries[k].src;
       if(!(s.creak > 0)) continue;
       //⚠ CAPTURE BEFORE CONSUMING. `s.creak` is the event's STRENGTH and it is read again below
@@ -296,14 +383,28 @@ Echo.runtime = Echo.runtime || {};
     return this;
   };
 
-  //Per frame: re-drive every live voice from its source's current wind. Allocation-free —
-  //writes into the drivers object the running voice is already reading.
-  WindLayer.prototype.tick = function(){
+  //Per frame: fade, and re-drive every live voice from its source's current wind. Allocation-
+  //free — writes into the drivers object the running voice is already reading. `dtMs` is the
+  //frame in MILLISECONDS (A-Frame's tick delta, which is what echo-soundscape passes).
+  WindLayer.prototype.tick = function(dtMs){
     if(!this.enabled) return this;
+    var dt = dtMs > 0 ? Math.min(0.25, dtMs / 1000) : 0.016;
+    this._clock += dt;
+    this._lee += (this._leeTarget - this._lee) * (1 - Math.exp(-dt / LEE_TAU_S));
     for(var k in this.entries){
       if(!this.entries.hasOwnProperty(k)) continue;
       var rec = this.entries[k], s = rec.src;
+      if(rec.leaving){
+        rec.presence -= dt / PRESENCE_OUT_S;
+        if(rec.presence <= 0){
+          var arr = this.adapter.extraEmitters, at = arr.indexOf(rec.entry);
+          if(at >= 0) arr.splice(at, 1);
+          delete this.entries[k];
+          continue;
+        }
+      } else if(rec.presence < 1) rec.presence = Math.min(1, rec.presence + dt / PRESENCE_IN_S);
       this._drive(rec.desc.drivers, s.speedMs, s.gain, s.speedMeanMs);
+      rec.desc.drivers.gain *= Math.sin(rec.presence * Math.PI / 2);
     }
     return this;
   };

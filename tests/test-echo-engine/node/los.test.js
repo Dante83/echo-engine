@@ -279,4 +279,30 @@ test('END TO END: a dry source is exempt from line of sight too', () => {
   eq(slot[F.gain], 1, 'head-locked ambience is not occluded by scenery');
 });
 
+//2026-10-17: asked every frame, a dune crest the sparse march caught on one frame and missed on
+//the next stepped the surf by up to 8 dB. track() caches at ~10 Hz and eases between answers.
+test('track: a step in the line-of-sight answer is eased, not jumped to', () => {
+  let wall = 0;                                            //a ridge that appears all at once
+  const heightAt = (x, z) => (wall && x > 40 && x < 47) ? 30 : 0;
+  const cache = {}, a = { x: 0, y: 1.7, z: 0 }, b = { x: 100, y: 1, z: 0 }, o = { heightAt, samples: 24 };
+  let t = 0, st = LOS.track(cache, 3, a, b, o, t, 1 / 60);
+  eq(st.mid, 0, 'clear to begin with');
+  wall = 1;
+  const seen = [];
+  for(let f = 0; f < 90; f++){ t += 1 / 60; seen.push(LOS.track(cache, 3, a, b, o, t, 1 / 60).mid); }
+  const target = LOS.bandsFor(a, b, o, {}).mid;
+  ok(target > 0.5, 'the ridge really occludes (' + target.toFixed(2) + ')');
+  let maxStep = 0; for(let i = 1; i < seen.length; i++) maxStep = Math.max(maxStep, seen[i] - seen[i - 1]);
+  ok(maxStep < 0.1, 'no frame jumps more than a tenth of it (' + maxStep.toFixed(3) + ')');
+  approx(seen[seen.length - 1], target, 0.05, 'and it gets there in a second and a half');
+  LOS.forget(cache, 3);
+  eq(LOS.track(cache, 3, a, b, o, t, 1 / 60).mid, target, 'a forgotten slot starts at its own answer');
+});
+
+test('terrainBands: the march is metre-spaced, so a narrow ridge on a long sightline is found', () => {
+  const heightAt = (x, z) => (x > 211 && x < 214) ? 12 : 0;    //3 m wide, between 24-sample points
+  const o = LOS.terrainBands({ x: 0, y: 1.7, z: 0 }, { x: 400, y: 1, z: 0 }, heightAt, 24, {});
+  ok(o.mid > 0.5, 'found (mid ' + o.mid.toFixed(2) + ')');
+});
+
 done();

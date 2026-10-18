@@ -63,6 +63,16 @@ async function renderOne(params){
 }
 
 //--- 1. analytic distance model ---------------------------------------------
+test('distanceGain: a finite line is cylindrical near, spherical far, and a point when short', () => {
+  const g = (d, L) => M.distanceGain('line', d, 8, 10000, 1, L);
+  approx(g(8, 200), 1, 1e-9, 'full gain at the reference distance');
+  const near = 20 * Math.log10(g(20, 2000) / g(10, 2000)), far = 20 * Math.log10(g(4000, 50) / g(2000, 50));
+  approx(near, -3, 0.2, 'near a long line: 3 dB per doubling (' + near.toFixed(2) + ')');
+  approx(far, -6, 0.05, 'far from a short one: 6 dB per doubling (' + far.toFixed(2) + ')');
+  approx(g(80, 0.001), 8 / 80, 1e-4, 'a vanishing line is the inverse law');
+  approx(g(80, 0), 8 / 80, 1e-12, 'and no length at all falls back to it');
+});
+
 test('distanceGain: inverse model is closed-form 1/d', () => {
   approx(M.distanceGain('inverse', 1, 1, 10000, 1), 1.0, 1e-9);
   approx(M.distanceGain('inverse', 2, 1, 10000, 1), 0.5, 1e-9);

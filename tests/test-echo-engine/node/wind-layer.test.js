@@ -443,4 +443,49 @@ test('the voice budget is respected under more sources than voices', async () =>
   eq(adapter.extraEmitters.length, 40, 'though every source still has an entry waiting');
 });
 
+//THE LEE OF THE NEAR GROUND (2026-10-17): a road cut shelters the ear from a cross wind, not
+//from one running along it. A straight cut along z, 6 m wide, 5 m deep, in otherwise flat ground.
+const cut = (x, z) => (Math.abs(x) < 3 ? 0 : 5);
+const sloped = (x, z) => 0.2 * x;                         //a plain 20 % hillside
+function leeRig(heightAt){ return new Echo.runtime.WindLayer({ adapter: { extraEmitters: [], listenerPos: { x: 0, y: 1.7, z: 0 } }, heightAt }); }
+
+test('lee: a cut shelters a cross wind, and not a wind blowing along it', () => {
+  const w = leeRig(cut);
+  const across = w.leeAt(0, 1.7, 0, 1, 0), along = w.leeAt(0, 1.7, 0, 0, 1);
+  const a15 = w.leeAt(0, 1.7, 0, Math.sin(0.26), Math.cos(0.26));
+  ok(across > 0.6, 'across the cut: sheltered (' + across.toFixed(2) + ')');
+  eq(along, 0, 'along it: none');
+  ok(a15 < 0.1, '15° off its axis: almost none — the along-cut wind passes (' + a15.toFixed(2) + ')');
+});
+test('lee: a plain hillside is not a barrier, and an ear above the banks is exposed', () => {
+  const w = leeRig(sloped);
+  eq(w.leeAt(0, 1.7, 0, 1, 0), 0, 'into the slope: nothing');
+  eq(w.leeAt(0, 1.7, 0, -1, 0), 0, 'down it: nothing');
+  ok(leeRig(cut).leeAt(0, 8, 0, 1, 0) === 0, 'an ear 8 m up looks over the bank');
+});
+test('lee: the ear wind slows in a cut across the wind and keeps its speed along it', () => {
+  const st = { speedMs: 10, dirDeg: 270, turbulenceIntensity: 0.2 };   //from the west: travels +x
+  const U = (heightAt, dir) => {
+    const w = leeRig(heightAt);
+    const s = Object.assign({}, st, { dirDeg: dir });
+    for(let f = 0; f < 300; f++){ w.setEar(s, { x: 0, y: 0, z: -1 }, 10); w.tick(16); }
+    w.setEar(s, { x: 0, y: 0, z: -1 }, 10);
+    return w._ears[0].desc.drivers.U;
+  };
+  const open = U(null, 270), across = U(cut, 270), along = U(cut, 0);
+  ok(across < 0.7 * open, 'across: ' + across.toFixed(2) + ' m/s of ' + open.toFixed(2));
+  approx(along, open, 1e-6, 'along: full speed');
+});
+test('the ear agrees with a-land about which way the wind blows (z was mirrored)', () => {
+  //a-land's field blows TOWARD (−sin θ, −cos θ): from 0° it travels −z. Facing +x, −z is your
+  //LEFT, so the wind arrives on your RIGHT ear.
+  const w = leeRig(null);
+  w.setEar({ speedMs: 14, dirDeg: 0, turbulenceIntensity: 0.2 }, { x: 1, y: 0, z: 0 }, 14);
+  const total = d => Echo.core.texture.WindRecipe.totalAmp(d.recipe, d.drivers);
+  ok(total(w._ears[1].desc) > 1.3 * total(w._ears[0].desc), 'right ear windward');
+  //…and the local vector, when given, is what decides it.
+  w.setEar({ speedMs: 14, dirDeg: 0, turbulenceIntensity: 0.2 }, { x: 1, y: 0, z: 0 }, 14, { x: 0, z: 5 });
+  ok(total(w._ears[0].desc) > 1.3 * total(w._ears[1].desc), 'a local wind toward +z: left ear');
+});
+
 done();

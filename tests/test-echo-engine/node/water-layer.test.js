@@ -200,9 +200,61 @@ test('stable keys: a river that stays put keeps its voice across 40 frames', asy
   eq(Object.keys(adapter.live).length, 1);
 });
 
-test('a source that leaves takes its voice with it', async () => {
-  const { adapter } = await render((r, f) => r.water.setSources(f < 5 ? [src()] : []), 10);
+test('a source that leaves takes its voice with it (once it has faded)', async () => {
+  const { adapter } = await render((r, f) => { r.water.setSources(f < 5 ? [src()] : []); r.water.tick(0.1); }, 40);
   eq(adapter.extraEmitters.length, 0);
+  eq(Object.keys(adapter.live).length, 0, 'and the voice is freed');
+});
+
+//CONTINUITY (2026-10-17): running to the sea on island-sholes, a surf voice was cut and another
+//started about once a second — the shore scan's bins turn over around a moving listener.
+test('continuity: a source fades in, and fades out instead of cutting', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  r.water.setSources([src()]);
+  const rec = r.water.entries[src().key];
+  eq(rec.desc.drivers.gain, 0, 'spawns silent');
+  const g = [];
+  for(let f = 0; f < 12; f++){ r.water.tick(0.1); g.push(rec.desc.drivers.gain); }
+  ok(g[2] > 0 && g[2] < g[11], 'rises over the fade-in (' + g.map(v => v.toFixed(2)).join(' ') + ')');
+  approx(g[11], g[10], 1e-9, 'and holds once in');
+  r.water.setSources([]);
+  r.water.tick(0.1);
+  ok(r.water.entries[src().key], 'still there one tick after leaving the list');
+  ok(rec.desc.drivers.gain < g[11] && rec.desc.drivers.gain > 0, 'quieter, not cut');
+  for(let f = 0; f < 12; f++) r.water.tick(0.1);
+  ok(!r.water.entries[src().key], 'gone once silent');
+  eq(r.adapter.extraEmitters.length, 0, 'and its entry handed back');
+});
+test('continuity: a source that comes back while fading keeps its voice', async () => {
+  const keyed = [];
+  const { adapter } = await render((r, f) => {
+    r.water.setSources(f >= 20 && f < 24 ? [] : [src()]);   //drops out of the list for 4 frames
+    r.water.tick(0.05);
+    const L = r.adapter.live['water:' + src().key];
+    if(L) keyed.push(L.id);
+  }, 40);
+  eq(keyed.length, 39, 'live on every frame after the first resolve');
+  ok(keyed.every(id => id === keyed[0]), 'on one slot throughout: never freed and respawned');
+  ok(Object.keys(adapter.live).length === 1);
+});
+test('continuity: a voice glides to its new position instead of jumping', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  r.water.setSources([surf({ x: 20 })]); r.water.tick(0.016);
+  const P = r.water.entries['s:2:0'].entry.position;
+  r.water.setSources([surf({ x: 60 })]); r.water.tick(0.016);
+  ok(P.x > 20 && P.x < 25, 'one frame later it has moved a little (x ' + P.x.toFixed(2) + ')');
+  for(let f = 0; f < 400; f++) r.water.tick(0.016);
+  approx(P.x, 60, 0.05, 'and arrives');
+});
+test('surf and lap are LINE sources: a long beach carries further than a point would', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  r.water.setSources([surf({ A: 120 })]); r.water.tick(0.016);
+  const e = r.water.entries['s:2:0'].entry;
+  eq(e.distanceModel, 'line');
+  approx(e.sourceLength, 120, 1e-6);
+  const M = Echo.core.spatializer;
+  const line = M.distanceGain('line', 100, 8, 600, 1, 120), point = M.distanceGain('inverse', 100, 8, 600, 1);
+  ok(20 * Math.log10(line / point) > 5, 'at 100 m from 120 m of beach: ' + (20 * Math.log10(line / point)).toFixed(1) + ' dB over the point law');
 });
 
 test('an impact becomes an audible one-shot at the contact point', async () => {

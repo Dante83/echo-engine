@@ -162,6 +162,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       var id = this.freeIds.pop();
       if(id == null) continue;                 //voice budget exhausted
       var em = this.buildEmitter(entry); em.id = id;
+      if(this._los) Echo.core.los.forget(this._los, id);   //a new voice on this slot: no inherited occlusion
       if(!this._startVoice(id, entry)){ this.freeIds.push(id); continue; } //asset still loading
       this.live[key] = { id: id, emitter: em, entry: entry };
     }
@@ -341,6 +342,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   //--- the frame -------------------------------------------------------------
   SceneAdapter.prototype.update = function(dt, listenerObj, opts){
     opts = opts || {};
+    //The frame's clock, for what eases over time (line of sight).
+    this._dt = dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016;
+    this._clock = (this._clock || 0) + this._dt;
     if(listenerObj) this.setListenerFromObject(listenerObj);
     var env = this.envProvider ? this.envProvider(this.listenerPos) : { air: Echo.core.medium.DEFAULTS };
 
@@ -401,6 +405,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         if(Array.isArray(ep)){ P.x = ep[0]; P.y = ep[1]; P.z = ep[2]; }
         else { P.x = ep.x; P.y = ep.y; P.z = ep.z; }
       }
+      //A line source's length is live too (WaterLayer glides a beach's as its bin regroups).
+      if(L.entry && L.entry.sourceLength != null) L.emitter.sourceLength = L.entry.sourceLength;
       L.emitter.toSlot(this.floats, L.id * fps, listener, env);
       if(probe || this._losActive()) this._applyProbe(L.id * fps, probe);
       if(this._medium) this._applyMedium(L.id * fps);
@@ -447,12 +453,14 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     s.z = this.floats[base + F.posZ] + this.listenerPos.z;
     var occ = PF.occlusionDelta(this.probeField, probe, s, this._occScratch || (this._occScratch = {}));
     //Terrain/object line of sight, folded per band on top of the Δ-enclosure answer.
-    if(LOS && (this.heightAt || this.losBoxes)){
-      LOS.applyBands(occ, LOS.bandsFor(this.listenerPos, s,
-        { heightAt: this.heightAt, boxes: this.losBoxes, samples: this.losSamples },
-        this._losScratch || (this._losScratch = {})));
-    }
+    if(LOS && (this.heightAt || this.losBoxes)) LOS.applyBands(occ, this._losFor((base / T.FIELDS_PER_SOURCE) | 0, s));
     PF.applySlot(this.floats, base, occ, probe);
+  };
+
+  //Line of sight per source, cached at ~10 Hz and smoothed — see LineOfSight.track.
+  SceneAdapter.prototype._losFor = function(id, s){
+    return Echo.core.los.track(this._los || (this._los = Object.create(null)), id, this.listenerPos, s,
+      { heightAt: this.heightAt, boxes: this.losBoxes, samples: this.losSamples }, this._clock || 0, this._dt);
   };
 
   //--- duck-typed pose readers ----------------------------------------------
