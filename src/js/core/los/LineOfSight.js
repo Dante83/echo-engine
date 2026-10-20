@@ -161,8 +161,8 @@ Echo.core.los = Echo.core.los || {};
   //Segment vs one yaw-rotated box, returning the LENGTH of segment inside it (metres).
   //Slab test in the box's local frame — the same yaw-rotated OBB the probe bake voxelizes
   //(a-faraway-land's SoundProbeBake._fillObject), so the two agree about what a wall is.
-  //box = { x, y, z, sx, sy, sz, yaw } with (x,y,z) the box's MINIMUM-Y centre (it rests on
-  //the ground, matching _gatherAcousticBoxes).
+  //box = { x, y, z, sx, sy, sz, yaw, fill? } with (x,y,z) the box's MINIMUM-Y centre (it rests
+  //on the ground, matching _gatherAcousticBoxes). `fill` is read by objectBands, not here.
   L.segmentBoxDepth = function(a, b, box){
     var cy = box.y + box.sy * 0.5;                //centre height (boxes rest on the surface)
     var c = Math.cos(-box.yaw || 0), s = Math.sin(-box.yaw || 0);
@@ -204,6 +204,11 @@ Echo.core.los = Echo.core.los || {};
       var box = boxes[i];
       var d = L.segmentBoxDepth(a, b, box);
       if(d <= 0) continue;
+      //`fill` (0..1, optional): how much of the box is material. A wall's box IS the wall; a
+      //tree's box is its whole crown, and a crown is mostly air. Without it a 23 m elm counted
+      //as 23 m of hedge — 0.6^46 at mid — so anything heard through a tree, or anything placed
+      //IN one (bees, birds), was fully occluded from everywhere.
+      if(box.fill > 0 && box.fill < 1) d *= box.fill;
       var t = (box.acoustics && box.acoustics.transmission) || SOLID;
       var e = d / OBJECT_REF_THICKNESS_M;      //how many reference thicknesses were crossed
       var bl = 1 - Math.pow(t.low  == null ? 0 : t.low,  e);

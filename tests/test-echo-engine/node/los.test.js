@@ -201,6 +201,20 @@ test('objects: thickness still matters within a material', () => {
   ok(thick.mid > thin.mid, '…and more mid');
 });
 
+test('objects: a tree crown is mostly air — `fill` scales the depth crossed', () => {
+  //A tree's acoustic box is its whole crown. Counted as solid hedge, 20 m of it is 0.6^40 at
+  //mid: a source IN the tree (bees, a bird) was fully occluded from everywhere.
+  const crown = (fill) => LOS.objectBands({ x: -20, y: 2, z: 0 }, { x: 0, y: 2, z: 0 },
+    [{ x: 0, y: 0, z: 0, sx: 20, sy: 20, sz: 20, yaw: 0, acoustics: FOLIAGE, fill }], {});
+  const solid = crown(undefined), sparse = crown(0.04);
+  ok(solid.mid > 0.99, 'without fill, 10 m inside a crown is a wall (the old behaviour, kept for boxes that ARE solid)');
+  ok(sparse.mid < 0.5 && sparse.low < 0.2, 'with fill 0.04 it is a light veil (mid ' + sparse.mid.toFixed(2) + ')');
+  ok(sparse.high > sparse.low, '…that still dulls the treble more than the bass');
+  const wall = LOS.objectBands({ x: -20, y: 2, z: 0 }, { x: 20, y: 2, z: 0 },
+    [{ x: 0, y: 0, z: 0, sx: 0.4, sy: 6, sz: 40, yaw: 0, acoustics: STONE, fill: 1 }], {});
+  ok(wall.mid > 0.99, 'fill 1 (or absent) leaves a wall a wall');
+});
+
 test('objects: an untyped box is treated as SOLID, not transparent', () => {
   //For line of sight, "I don't know what this is" must block. (Assets explicitly marked
   //acoustically transparent never produce a box at all — they're skipped upstream.)
