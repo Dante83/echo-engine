@@ -316,7 +316,9 @@ Echo.runtime = Echo.runtime || {};
     for(var i = 0; i < live.length; i++){
       var o = live[i];
       out.push({ kind: 'point', id: o.id, assetId: o.assetId, position: o.position,
-                 volume: o.volume, playbackRate: o.playbackRate, refDistance: 1, loop: false });
+                 volume: o.volume, playbackRate: o.playbackRate, loop: false,
+                 refDistance: o.refDistance != null ? o.refDistance : 1,
+                 maxDistance: o.maxDistance, distanceModel: o.distanceModel });
     }
     return out;
   };

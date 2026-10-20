@@ -38,7 +38,7 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     pool._next = this._interval(pool);
     //A pool's biome/timeOfDay/weather IS a condition block; shape it once at add time so
     //_matches allocates nothing per frame.
-    pool._cond = { biome: pool.biome, timeOfDay: pool.timeOfDay, weather: pool.weather };
+    pool._cond = { biome: pool.biome, timeOfDay: pool.timeOfDay, weather: pool.weather, waterZone: pool.waterZone };
     this.pools.push(pool);
     return this;
   };
@@ -86,7 +86,7 @@ Echo.core.ecotope = Echo.core.ecotope || {};
   //requireContext defaults false, preserving the original permissive behaviour byte for byte.
   EcotopeEngine.prototype._matches = function(p, ctx){
     var C = Echo.core.conditions;
-    var cond = p._cond || { biome: p.biome, timeOfDay: p.timeOfDay, weather: p.weather };
+    var cond = p._cond || { biome: p.biome, timeOfDay: p.timeOfDay, weather: p.weather, waterZone: p.waterZone };
     return C.matches(cond, ctx, this._condOpts);
   };
 
@@ -158,13 +158,20 @@ Echo.core.ecotope = Echo.core.ecotope || {};
       }
       if(!ok) return null;   //nowhere in range is inside the region — stay quiet this tick
     }
-    return {
+    var d = {
       poolId: p.id,
       assetId: entry.assetId,
       volume: this._range(entry.volume, 1),
       playbackRate: this._range(entry.pitch, 1),
       position: pos
     };
+    //The clip's own falloff, when the entry names it (a-land writes it from the clip's config,
+    //exactly as it does for a looping emitter). Without it every one-shot fell back to a 1 m
+    //reference whatever the clip said, so a far-carrying howl was as near-field as a click.
+    if(entry.refDistance != null) d.refDistance = entry.refDistance;
+    if(entry.maxDistance != null) d.maxDistance = entry.maxDistance;
+    if(entry.distanceModel) d.distanceModel = entry.distanceModel;
+    return d;
   };
 
   EC.EcotopeEngine = EcotopeEngine;

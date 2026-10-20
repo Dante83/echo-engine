@@ -90,7 +90,8 @@ Echo.runtime = Echo.runtime || {};
       this.live.push({
         id: id, assetId: sp.assetId, poolId: sp.poolId,
         age: 0, ttl: (buf && buf.duration) ? buf.duration + 0.05 : this.defaultTtl,
-        position: sp.position, volume: sp.volume, playbackRate: sp.playbackRate
+        position: sp.position, volume: sp.volume, playbackRate: sp.playbackRate,
+        refDistance: sp.refDistance, maxDistance: sp.maxDistance, distanceModel: sp.distanceModel
       });
     }
 

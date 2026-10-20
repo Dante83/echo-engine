@@ -193,6 +193,33 @@ test('ecotope: delegates to conditions — one rule, not two copies', () => {
   ok(eco.tick(1, { timeOfDay: 'night' }).length === 1, 'night: fires');
 });
 
+test('ecotope: a pool gates on waterZone too', () => {
+  //a-land exports an interval emitter's "Below water" Situation as pool.waterZone; the pool
+  //condition used to carry only biome/timeOfDay/weather, so it fired above water as well.
+  const eco = new ECO.EcotopeEngine({ rng: () => 0 });
+  eco.addPool({ id: 'bubbles', waterZone: ['below'],
+    entries: [{ assetId: 'b', weight: 1 }],
+    spawn: { minInterval: 0, maxInterval: 0, probability: 1 } });
+  eq(eco.tick(1, { waterZone: 'above' }).length, 0, 'above water: silent');
+  ok(eco.tick(1, { waterZone: 'below' }).length === 1, 'below water: fires');
+});
+
+test('ecotope: a one-shot carries its clip range, not a 1 m default', () => {
+  //An authored interval emitter is a clip with a Ref/Max distance; the one-shot it fires
+  //must fall off like that clip does when it loops, in both hosts.
+  const eco = new ECO.EcotopeEngine({ rng: () => 0 });
+  eco.addPool({ id: 'howl', position: [10, 0, 10],
+    entries: [{ assetId: 'h', weight: 1, refDistance: 25, maxDistance: 400, distanceModel: 'inverse' }],
+    spawn: { anchor: 'point', minInterval: 0, maxInterval: 0, probability: 1 } });
+  const d = eco.tick(1, {})[0];
+  eq(d.refDistance, 25, 'refDistance rides the descriptor');
+  eq(d.maxDistance, 400, 'maxDistance rides the descriptor');
+  eq(d.distanceModel, 'inverse', 'distanceModel rides the descriptor');
+  const plain = new ECO.EcotopeEngine({ rng: () => 0 });
+  plain.addPool({ id: 'p', entries: [{ assetId: 'x', weight: 1 }], spawn: { minInterval: 0, maxInterval: 0, probability: 1 } });
+  ok(plain.tick(1, {})[0].refDistance === undefined, 'an entry with no range adds no keys (host default applies)');
+});
+
 //--- FLAG_DRY: the exemption probe-field always documented but never performed ----
 test('dry: the flag rides fromEntry, and applySlot leaves a dry slot alone', () => {
   const wet = EM.fromEntry({ kind: 'point', id: 0, assetId: 'a', position: [1, 0, 0] });

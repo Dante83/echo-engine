@@ -6,11 +6,12 @@
 //moves. Entity-level <a-entity echo-emitter="…"> hand-places a source that tracks its
 //object3D. No server, no SharedArrayBuffer required.
 //
-//a-faraway-land coupling is DUCK-TYPED and null-safe (the engine works standalone). Three
+//a-faraway-land coupling is DUCK-TYPED and null-safe (the engine works standalone). Four
 //reads, all optional, all off the same `comp.api`:
 //
 //  getMaterialMaskAt(x,z)  the painted splat under the listener -> material absorption + biome
 //  getWind()               the mean wind state -> env.wind, which every wind GATE is judged on
+//  getTimeOfDay()          'dawn'|'day'|'dusk'|'night' from a-land's sun -> env.timeOfDay
 //
 //⚠ This header used to say getMaterialMaskAt was "currently a stub returning null". It has
 //not been a stub for some time — it is a real splat-tile read with a resident-LOD cascade —
@@ -224,6 +225,22 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
           env.windDirDeg = wind.dirDeg;
           env.gustFactor = wind.gustFactor;
         }
+      }
+      //TIME OF DAY and WATER ZONE, read rather than waited for, for the same reason as wind:
+      //nothing ever called setContext with them, so every Dawn/Day/Dusk/Night and Above/Below
+      //water Situation authored in a-land played regardless.
+      //  timeOfDay — a-land's api.getTimeOfDay() ('dawn'|'day'|'dusk'|'night'), from its sun.
+      //              null = unknown, left undefined so the gate stays permissive.
+      //  waterZone — the water layer's smoothed submersion (the same value that fades the
+      //              underwater medium in and out), split at half way. Only once a-water has
+      //              reported a camera state at all: with no water on the page there is no
+      //              answer, and "above" would be a guess.
+      if(api && typeof api.getTimeOfDay === 'function'){
+        var tod = api.getTimeOfDay();
+        if(tod) env.timeOfDay = tod;
+      }
+      if(this.water && this._camWater && this._camWater.valid !== false){
+        env.waterZone = this.water.submerged >= 0.5 ? 'below' : 'above';
       }
       //Host context merges LAST so an explicit setContext({biome:'cave'}) beats the biome
       //inferred from the painted ground — the game knows things the splat can't express.

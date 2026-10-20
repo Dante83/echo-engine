@@ -203,7 +203,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
               var o = liveList[i];
               if(!o.emitter){
                 o.emitter = new EM.PointEmitter({ id: o.id, position: o.position,
-                  volume: o.volume, playbackRate: o.playbackRate, refDistance: 1 });
+                  volume: o.volume, playbackRate: o.playbackRate,
+                  refDistance: o.refDistance != null ? o.refDistance : 1,
+                  maxDistance: o.maxDistance, distanceModel: o.distanceModel });
               }
               out.push(o);
             }
