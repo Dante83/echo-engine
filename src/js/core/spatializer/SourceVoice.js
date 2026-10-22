@@ -37,8 +37,15 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
     this.lpf.connect(this.hpf);
     this.hpf.connect(this.gain);
+    //Two routes to master: through the HRTF panner (placed sources) or straight (FLAG_NONSPATIAL).
+    //Both stay connected; applySlot crossfades them so a recycled voice can switch cleanly.
+    this.spatialOut = ctx.createGain();  this.spatialOut.gain.value = 1;
+    this.directOut = ctx.createGain();   this.directOut.gain.value = 0;
     this.gain.connect(this.panner);
-    this.panner.connect(buses.master);
+    this.panner.connect(this.spatialOut);
+    this.spatialOut.connect(buses.master);
+    this.gain.connect(this.directOut);
+    this.directOut.connect(buses.master);
     this.gain.connect(this.send);
     this.send.connect(buses.reverb);
 
@@ -404,6 +411,10 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.lpf.frequency.setTargetAtTime(clampHz(floats[base + f.lpfCutoff], 40, 22050, 22050), t, tau);
     this.hpf.frequency.setTargetAtTime(clampHz(floats[base + f.hpfCutoff], 10, 22050, 10), t, tau);
     this.send.gain.setTargetAtTime(floats[base + f.reverbSend], t, tau);
+
+    var direct = ((floats[base + f.flags] | 0) & Echo.core.thread.FLAG_NONSPATIAL) ? 1 : 0;
+    this.spatialOut.gain.setTargetAtTime(1 - direct, t, tau);
+    this.directOut.gain.setTargetAtTime(direct, t, tau);
 
     //Position (listener-local). positionX/Y/Z are AudioParams in modern browsers;
     //fall back to setPosition() on older implementations.

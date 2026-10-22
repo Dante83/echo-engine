@@ -27,6 +27,10 @@ Echo.core.emitters = Echo.core.emitters || {};
     //around the listener, so it has no world position to occlude against. Authors who want a
     //bed to pick up the room (a dripping-cave layer) pass dry:false.
     this.dry = opts.dry !== false;
+    //A dry bed has no room to aim at, so it must not have a direction either: it bypasses the
+    //panner (FLAG_NONSPATIAL) instead of sitting at a world-axis point that the listener's
+    //head turns past. A wet bed keeps the arrival-vector aim below.
+    this.nonSpatial = this.dry;
   }
   AreaEmitter.prototype = Object.create(E.Emitter.prototype);
   AreaEmitter.prototype.constructor = AreaEmitter;

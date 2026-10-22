@@ -59,6 +59,10 @@ Echo.core.thread = Echo.core.thread || {};
   //underwater bed, the plunge as the head goes under. A medium percept (medium/underwater)
   //leaves it alone — no muffling, no transmission loss — because its recipe IS the medium.
   T.FLAG_IN_MEDIUM = 1 << 4;
+  //Skip the HRTF panner entirely: the voice goes straight to the master bus, so it neither
+  //turns with the listener's head nor loses its stereo image (a PannerNode downmixes to
+  //mono). For music and surround beds, which are "the world around you" rather than a point.
+  T.FLAG_NONSPATIAL = 1 << 5;
 
   //--- seqlock control header (Int32, lives in its own aligned region) --------
   //SEQ: even ⇒ stable, odd ⇒ write in progress (seqlock). NUM_SOURCES: slots the

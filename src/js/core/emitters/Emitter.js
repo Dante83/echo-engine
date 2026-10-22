@@ -51,6 +51,7 @@ Echo.core.emitters = Echo.core.emitters || {};
     if(this.muted) f |= T.FLAG_MUTED;
     if(this.dry) f |= T.FLAG_DRY;
     if(this.inMedium) f |= T.FLAG_IN_MEDIUM;
+    if(this.nonSpatial) f |= T.FLAG_NONSPATIAL;
     return f;
   };
 

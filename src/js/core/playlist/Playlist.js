@@ -61,6 +61,8 @@ Echo.core.playlist = Echo.core.playlist || {};
     this._hold = 0;            //seconds of silence still to wait (gap between tracks)
     this._bag = [];            //shuffle bag; refilled a permutation at a time
     this._playing = false;
+    this._len = null;          //current track's length, remembered once known (see tick)
+    this._gapNow = null;       //the gap after the current track, drawn ONCE per track
   }
 
   //Order policy. 'ordered' wraps. 'shuffle' draws from a BAG — a permutation consumed one
@@ -144,6 +146,7 @@ Echo.core.playlist = Echo.core.playlist || {};
       this._cursor = first;
       this._slot = 0;
       this._elapsed = 0;
+      this._len = null; this._gapNow = null;
       this._playing = true;
       out.push(this._playDesc(first, this._slot, this.crossfadeSec));
       this._pushPrefetch(out);
@@ -159,6 +162,7 @@ Echo.core.playlist = Echo.core.playlist || {};
       this._cursor = nxt;
       this._slot = 1 - this._slot;
       this._elapsed = 0;
+      this._len = null; this._gapNow = null;
       this._playing = true;
       out.push(this._playDesc(nxt, this._slot, this.crossfadeSec));
       this._pushPrefetch(out);
@@ -166,10 +170,17 @@ Echo.core.playlist = Echo.core.playlist || {};
     }
 
     this._elapsed += dt;
+    //Remember the length the first time it is known. A buffer can stop answering durationOf
+    //mid-track (evicted, or a port that only knows the clip while it is cached); asking again
+    //every frame would then read "unknown", hold, and leave the bed silent after the track.
     var len = this._trackLength(this._cursor);
+    if(len != null) this._len = len; else len = this._len;
     if(len == null) return out;              //unknown length ⇒ hold (see the stream trap)
 
-    var gap = this._gap();
+    //Drawn once per track. Re-drawing it every frame made `trigger` flicker between `len` and
+    //`len - crossfadeSec` and made the gap length depend on the frame the track happened to end.
+    if(this._gapNow == null) this._gapNow = this._gap();
+    var gap = this._gapNow;
     //With no gap the next track starts crossfadeSec BEFORE this one ends, so the two overlap
     //and the transition is seamless. With a gap we let this track finish first — overlapping
     //into silence would just clip its tail.
@@ -187,6 +198,7 @@ Echo.core.playlist = Echo.core.playlist || {};
     this._cursor = n2;
     this._slot = 1 - this._slot;
     this._elapsed = 0;
+    this._len = null; this._gapNow = null;
     out.push(this._playDesc(n2, this._slot, this.crossfadeSec));
     this._pushPrefetch(out);
     return out;
