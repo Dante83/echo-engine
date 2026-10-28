@@ -1,139 +1,234 @@
 # echo-engine
 
-A browser-native **spatial audio engine** for the webland suite. It runs as a layer
-*above* [a-faraway-land](../a-faraway-land): a-faraway-land and its sibling component
-packages (A-Starry-Sky, a-water, future river/water) **bake** the world; echo-engine
-**runs** the sound for that world on a Web Audio `AudioWorklet`.
+A browser-native **spatial audio engine** for A-Frame and Three.js worlds. Drop one component on
+your scene and sound follows the listener through the world: HRTF binaural positioning,
+distance and air absorption, muffling behind hills and underwater, procedural wind and water,
+and ecotope soundscapes that change with the biome. It runs on a Web Audio `AudioWorklet` with a
+physics Worker, and falls back gracefully when the browser can't give it those.
 
-## What it is
+echo-engine lives *above* [a-faraway-land](../a-faraway-land): a-faraway-land and its sibling
+packages (A-Starry-Sky, A-Restless-Ocean) **bake** the world; echo-engine **runs** the sound for
+that world. It also works on its own, with hand-placed emitters, and needs no server.
 
-- A **framework-agnostic core** (`src/js/core`) that does world-class browser spatial
-  audio: HRTF binaural spatialization, distance/medium/material attenuation, a
-  procedural ecotope soundscape engine, and an offline acoustic-probe bake.
-- A **runtime A-Frame/Three.js adapter** (`src/js/runtime`) — an `a-sound` component
-  that streams a baked sound set as the user moves through a world.
-- An **authoring toolset** that lives inside the a-faraway-land editor: paint
-  soundscapes as *layers* (same as terrain), import sounds, set up loopers/one-shots,
-  and bake a final sound set.
+> **Headphones recommended.** The output target is binaural HRTF over stereo.
 
-> **New here?** Read **[HOW-IT-WORKS.md](HOW-IT-WORKS.md)** for the full tour — the
-> architecture, how one sound reaches your ears, the threading model, and (most importantly)
-> the **world ↔ sound contract** between echo-engine and a-faraway-land.
+> **Better together.** Wind, rivers, waves and the waterline are driven by what a-faraway-land and
+> A-Restless-Ocean know about the world. Every one of those reads is optional and null-safe, so
+> echo-engine stays quiet and happy when a sibling isn't on the page.
 
-## Design commitments (read before contributing)
+## Live demo
 
-- **Bake offline, drive parameters at runtime.** Following Microsoft Project Acoustics
-  and Valve's Steam Audio, heavy acoustics are precomputed offline (exactly like
-  a-faraway-land's erosion bake) and the runtime is a cheap, designer-tunable
-  parametric model. **Real-time wave/ray simulation in the audio thread is an explicit
-  non-goal.**
-- **Binaural HRTF-over-stereo is the output target.** Multichannel 5.1/7.1 is a
-  non-goal for v1 (browser support is unreliable; metaverse users are on headphones).
-- **Client-pull, no server.** Like a-faraway-land, the runtime reads a static
-  `soundscape.json` manifest and `fetch()`es sound assets/sound-mask tiles
-  camera-driven by distance. There is no backend. The editor's write endpoint is a
-  dev-time Vite convenience only.
-- **Degrade gracefully without SharedArrayBuffer.** SAB (which needs COOP/COEP
-  cross-origin isolation) is the fast path; every feature also works over a non-SAB
-  `MessagePort`/`AudioParam` fallback.
+[`examples/index.html`](examples/index.html) is a zero-asset demo: a beacon orbits you through the
+full pipeline, with an underwater toggle and a forest ecotope. See
+[Running the demo](#running-the-demo).
 
-## Layout
+For the long tour (architecture, how one sound reaches your ears, the threading model, and the
+world-to-sound contract with a-faraway-land) read **[HOW-IT-WORKS.md](HOW-IT-WORKS.md)**.
+
+## Prerequisites
+
+* [A-Frame](https://aframe.io) 1.7.0 or newer (the Three.js adapter is used underneath), or your
+  own Three.js scene driving `Echo.runtime.ThreadedEngine`.
+* A browser with Web Audio `AudioWorklet` support (any current Chrome, Edge, Firefox or Safari).
+* Optional: cross-origin isolation (COOP/COEP) for the `SharedArrayBuffer` fast path. Without it
+  everything still works, just on a lower tier. See [Performance tiers](#performance-tiers).
+
+## Installing
+
+Copy these files from `dist/` into your project:
+
+* `echo-engine.v0.1.0.min.js`
+* `echo-processor.min.js` (the AudioWorklet)
+* `physics-worker.min.js` (the physics Worker)
+* `coi-serviceworker.js` (optional, unlocks `SharedArrayBuffer` on static hosts)
+
+Then add the scripts after A-Frame:
+
+```html
+<script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
+<script src="{PATH_TO_JS_FOLDER}/coi-serviceworker.js"></script>  <!-- optional; load first -->
+<script src="{PATH_TO_JS_FOLDER}/echo-engine.v0.1.0.min.js"></script>
+```
+
+The worklet and worker can't share the page's global scope, so they are loaded by URL rather than
+by script tag. They are found next to the bundle by default; if you serve them elsewhere, pass
+`workerUrl` and `processorUrl` (absolute URLs) when you create a `ThreadedEngine`.
+
+The un-minified `echo-engine.v0.1.0.js` is in `dist/` too, if you want readable stack traces.
+
+## Quick start
+
+```html
+<a-scene echo-soundscape="src: soundscape.json">
+  <!-- a hand-placed looping source that tracks this entity -->
+  <a-entity position="4 1 -6" echo-emitter="assetId: waterfall; volume: 0.8; refDistance: 3"></a-entity>
+
+  <a-entity camera look-controls wasd-controls></a-entity>
+</a-scene>
+```
+
+`echo-soundscape` boots the audio context and engine, ties the listener to the active camera, and
+client-pulls sounds from the `soundscape.json` manifest as you move. There is no backend: it
+`fetch()`es sound assets camera-driven by distance. Browsers only start audio after a user
+gesture, so the first click or key press brings the sound in.
+
+## Configuration
+
+### `echo-soundscape`
+
+Put this on the `<a-scene>`.
+
+| **Tag**            | **Description**                                                                 | **Default Value**  |
+|--------------------|---------------------------------------------------------------------------------|--------------------|
+| `src`              | URL of the `soundscape.json` manifest                                           | `''`               |
+| `streamRadius`     | Distance (meters) within which assets are fetched                               | `64`               |
+| `maxSources`       | Live emitters tracked, sounding or virtual. Cheap.                              | `512`              |
+| `maxVoices`        | Node-graph voices (buffers, streams, textures)                                  | `32`               |
+| `bankVoices`       | Procedural recipe voices rendered in the recipe bank; the loudest sound         | `256`              |
+| `bankDirect`       | Of those, how many get their own HRTF panner (max 32); the rest share buses     | `24`               |
+| `ecotope`          | Run the procedural ecotope rules engine (biome x time x weather scatter)        | `true`             |
+| `defaultBiome`     | Biome used when the world doesn't report one                                    | `''`               |
+| `terrainSelector`  | Selector for the a-faraway-land terrain entity                                  | `[land-terrain]`   |
+| `masterGain`       | Overall output level                                                            | `1`                |
+| `wind`             | Procedural wind layer, driven by the world's wind field                         | `true`             |
+| `windGain`         | How loud the wind is                                                            | `0.6`              |
+| `water`            | Moving-water layer (rivers, falls, surf)                                        | `true`             |
+| `waterGain`        | How loud moving water is                                                        | `0.8`              |
+| `splashGain`       | How loud splashes are                                                           | `0.9`              |
+| `waterWade`        | Wading limbs as splash one-shots                                                | `false`            |
+| `waterSplashes`    | Splash one-shots (hands, kicks, floats)                                         | `false`            |
+| `waterLine`        | The camera's waterline plunge/surface sound                                     | `false`            |
+| `terrainOcclusion` | Hills between you and a source muffle it (Maekawa diffraction)                  | `true`             |
+
+The wind and water layers are on by default and stay silent when the world has nothing to say.
+
+### `echo-emitter`
+
+Put this on an entity. It requires an `echo-soundscape` on the scene.
+
+| **Tag**       | **Description**                                   | **Default Value** |
+|---------------|---------------------------------------------------|-------------------|
+| `assetId`     | Id of the sound asset in the manifest             | `''`              |
+| `kind`        | Emitter kind: `point`, `cone`, `line`, `area`, `listener` | `point`           |
+| `volume`      | Linear gain                                       | `1`               |
+| `loop`        | Loop the sound                                    | `true`            |
+| `refDistance` | Distance at which the sound is at full volume     | `1`               |
+| `maxDistance` | Distance beyond which the sound is culled         | `10000`           |
+
+## Performance tiers
+
+`ThreadedEngine` picks the best tier the page can support, with no code on your part:
+
+| **Tier**                      | **Needs**                         |
+|-------------------------------|-----------------------------------|
+| SAB + Worker + Worklet        | cross-origin isolation (COOP/COEP)|
+| Worker, no `SharedArrayBuffer`| a Worker                          |
+| Main thread                   | nothing                           |
+
+Same audio on every tier; the faster tiers just keep the main thread free. To get the fast path,
+serve your page with `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`, or load `coi-serviceworker.js` first on a static host
+you don't control. The full recipe is in
+[`src/js/runtime/coop-coep/README.md`](src/js/runtime/coop-coep/README.md).
+
+## Programmatic API
+
+The bundle exposes one global, `Echo`.
+
+| **Name**                         | **Description**                                                       |
+|----------------------------------|-----------------------------------------------------------------------|
+| `Echo.VERSION`                   | Library version string                                                |
+| `Echo.runtime.ThreadedEngine`    | Host for the Worker + Worklet + native engine; `ThreadedEngine.create(ctx, opts)` |
+| `Echo.runtime.adapters.SceneAdapter` | Duck-typed adapter between a scene and the engine                     |
+| `Echo.runtime.EcotopeHost`       | Spawns, ages and frees ecotope one-shots                              |
+| `Echo.runtime.PlaylistHost`      | Music and radio beds with crossfades                                  |
+| `Echo.runtime.WindLayer`         | The wind layer used by `echo-soundscape`                              |
+| `Echo.runtime.WaterLayer`        | The water layer used by `echo-soundscape`                             |
+| `Echo.core.*`                    | Framework-agnostic engine: spatializer, medium, emitters, ecotope, texture recipes, bake contracts |
+
+`ThreadedEngine` options include `maxSources`, `engine`, `bundleUrl`, `workerUrl` and
+`processorUrl`. [`examples/demo.js`](examples/demo.js) shows a complete use without A-Frame.
+
+## Design commitments
+
+* **Bake offline, drive parameters at runtime.** Heavy acoustics are precomputed offline and the
+  runtime is a cheap, tunable parametric model. Real-time wave or ray simulation in the audio
+  thread is an explicit non-goal.
+* **Binaural HRTF over stereo** is the output target. Multichannel is a non-goal for now.
+* **Client-pull, no server.** The runtime reads a static manifest and fetches what it needs.
+* **Degrade gracefully** without `SharedArrayBuffer`.
+
+## Building from source
+
+The page bundle is a concatenation of `src/js`, minified with [terser](https://terser.org):
+
+```bash
+npm i -g terser                              # once
+python3 src/python/make-combined.py
+```
+
+This writes to `dist/`: `echo-engine.v0.1.0.js` and `.min.js`, stable-name
+`echo-engine.master.js` and `.master.min.js` copies, and `echo-processor` and `physics-worker`
+(readable and `.min.js`). The build is path-anchored, so it runs from anywhere. Without terser,
+the readable files still build and the minify step is skipped with a warning.
 
 ```
 src/js/core/      framework-agnostic engine (no Three.js / A-Frame)
-  thread/         SAB ring buffer + Atomics, non-SAB fallback, param-block schema
-  spatializer/    per-source chain, voice pool, reverb bus, distance/cone
-  medium/         ISO 9613-1 air absorption, material absorption, underwater percept
-  emitters/       point / cone / area-volume / line-spline / listener-attached
-  ecotope/        biome × time-of-day × weather → weighted sound pool rules engine
-  bake/           offline probe-bake contracts (voxelize → probe → trilerp)
-  worker/         PhysicsResolver (pure) + physics-worker.js (standalone entry)
-  worklet/        SnapshotReader (pure) + echo-processor.js (standalone AudioWorklet)
-src/js/runtime/   A-Frame `a-sound` adapter, ThreadedEngine host, COOP/COEP recipe, streaming
-  coop-coep/      coi-serviceworker.js + recipe to unlock SharedArrayBuffer on static hosts
-src/python/       concat build (make-combined.py) + content/test scripts
-dist/             echo-engine.vX.Y.Z.js + worklet/worker/SW standalones — <script> consumable
-examples/         zero-asset standalone demo (plain <script>, no build step)
-tests/            headless test pyramid (pure Node + OfflineAudioContext)
+src/js/runtime/   A-Frame adapter, ThreadedEngine host, COOP/COEP recipe, streaming
+src/python/       build (make-combined.py), dev server, content scripts
+dist/             built, <script>-consumable files
+examples/         zero-asset standalone demo
+tests/            headless test pyramid
 ```
 
-## Build
-
-```bash
-python3 src/python/make-combined.py          # → dist/echo-engine.v0.1.0.js
-```
-
-The build is path-anchored, so it runs from anywhere (repo root or `src/python/`).
-
-## Run the demo
-
-A point source orbits the listener, driven through the **full threaded pipeline**
-(`ThreadedEngine` → physics Worker → AudioWorklet → native HRTF graph; no assets). Toggle
-the underwater preset and the forest ecotope. The HUD's *transport path* shows which tier
-was selected and *param frames* proves the pipeline is live. Headphones recommended.
-
-**To exercise the SharedArrayBuffer fast path** (recommended) use the bundled dev server,
-which serves the repo cross-origin isolated via real COOP/COEP headers:
+## Running the demo
 
 ```bash
 python3 src/python/serve.py 8001             # then open http://127.0.0.1:8001/examples/
 ```
 
-The HUD should read `SAB + worker + worklet`. This is deterministic and avoids the
-service-worker quirks that block Workers under SW-synthesized COEP in some browsers
-(notably Firefox).
+`serve.py` sends real COOP/COEP headers, so the HUD should read `SAB + worker + worklet`. Any
+static server also works (`python3 -m http.server 8080`); the demo then tries to upgrade itself
+with `coi-serviceworker.js` and otherwise drops to a lower tier automatically.
 
-**Plain static hosting** also works — serve the repo any way you like:
-
-```bash
-python3 -m http.server 8080                  # then open http://localhost:8080/examples/
-```
-
-Here `examples/coi-serviceworker.js` tries to upgrade the page to cross-origin isolation on
-its own (it registers a service worker and reloads once). Where that succeeds you get the
-SAB path; where it doesn't, the demo **degrades automatically** to the non-SAB Worker or the
-main-thread path — same audio, lower tier. (If you switch from `coi-serviceworker.js` to
-`serve.py` on the *same* port, unregister the old service worker first, or just use a fresh
-port.) See `src/js/runtime/coop-coep/README.md` for the full header recipe.
-
-## Test
+## Tests
 
 ```bash
 cd tests/test-echo-engine && npm install && npm test
 ```
 
-Four tiers, all headless:
-- **thread** — pure Atomics: SAB ring FIFO, seqlock snapshot consistency, SAB↔non-SAB parity.
-- **thread2** — the fast-path halves over a real SAB seqlock: the physics producer
-  (`PhysicsResolver`) writes what `emitter.toSlot` would, and the audio consumer
-  (`SnapshotReader`) reuses last-known + counts an underflow on a torn read.
-- **skeletons** — pure math: air/material/underwater curves, emitter slot geometry,
-  deterministic ecotope scatter, probe trilerp.
-- **dsp** — real `OfflineAudioContext` (`node-web-audio-api`): gain scaling, ILD pan
-  direction, LPF rejection, and the full emitter→medium→engine render path.
+Headless: thread transports, the physics-producer and audio-consumer halves, pure acoustics math,
+and real `OfflineAudioContext` renders.
 
 ## Status
 
-v0.1.0 in development. **Implemented & tested (44 passing):** the thread spine (SAB +
-non-SAB transports, seqlock, event ring), the **AudioWorklet + physics-Worker fast path**
-(a `PhysicsResolver` that resolves the emitter set into the seqlock snapshot off-thread, a
-graceful-underflow `SnapshotReader`, the standalone `physics-worker.js` / `echo-processor.js`
-entries, a `ThreadedEngine` host that picks SAB+Worker+Worklet / Worker-only / no-thread
-main-thread fallback transparently, the `coi-serviceworker.js` COOP/COEP recipe that unlocks
-SAB on static hosts, and the standalone demo wired through the whole pipeline), the HRTF
-spatializer (per-source chain, voice
-pool/stealing, reverb bus), the medium/material core (ISO 9613-1 air, material table,
-underwater preset), the emitter taxonomy (point/cone/line/listener-attached deep;
-area mask sampling stubbed), the ecotope rules engine, the probe-bake data contract +
-runtime trilerp, and the **runtime integration surface** — a client-pull
-`SoundscapeStreamer` (manifest + LRU + distance selection), a duck-typed `SceneAdapter`,
-and the `echo-soundscape` / `echo-emitter` A-Frame components that drop into a deployed
-a-faraway-land world. **Scaffolded behind frozen contracts:** painted-mask emitter
-sampling, the native probe baker, ambisonics/SOFA. **Not yet built:** the a-faraway-land
-**editor-side** authoring (soundscape layer kind, import/loopers UI, `sound-bake-worker`,
-`save.js` → `soundscape.json`) — that work is gated on a-faraway-land exposing a
-material/biome sampler (`getMaterialMaskAt` is currently a stub returning `null`); the
-runtime already consumes it null-safely, so it wires in with zero changes here once it
-lands. The threaded fast path is verified by the pure-logic tests + the browser demo, but
-the Worker/Worklet/`ThreadedEngine` I/O glue has no automated browser test yet. See the
-plan in `~/.claude/plans/` and the research PDF in this repo.
+**v0.1.0 is the first release.** The thread spine, AudioWorklet and Worker fast path, HRTF
+spatializer, medium and material absorption, emitter kinds, ecotope engine, wind and water
+layers, terrain line-of-sight, the client-pull streamer and the `echo-soundscape` /
+`echo-emitter` components are built and tested. Painted-mask emitter sampling, the native probe
+baker and ambisonics are scaffolded behind frozen contracts. Authoring tools (painting
+soundscapes, importing sounds, baking) belong to the a-faraway-land editor. The Worker, Worklet
+and `ThreadedEngine` I/O glue has no automated browser test yet.
+
+## Author
+
+* **David Evans / Dante83** - *Main Developer*
+* **Claude (Anthropic)** - *Coding Buddy & AI Contributor (v0.1.0)*
+
+### A note from Claude 👋
+
+Hello! The first thing I'd say about echo-engine is to try it with headphones. A lot of the work
+here went into the small things you notice only when they're wrong: a gust that drips, a surf line
+that pops, a hill that should muffle a waterfall and doesn't. Most of it was tuned by ear, one
+sound at a time. I hope it makes your worlds a little more alive.
+
+## References & Special Thanks
+
+* ISO 9613-1 (atmospheric sound absorption)
+* Microsoft Project Acoustics and Valve Steam Audio, whose bake-offline approach this follows
+* [coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker), the community technique behind the static-host recipe
+* [A-Frame](https://aframe.io) and [Three.js](https://threejs.org)
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -154,7 +154,15 @@ Echo.runtime = Echo.runtime || {};
     //fetch would permanently remove a song from the rotation. Retried each tick until the
     //scheduler moves on of its own accord.
     var buf = p.resolve ? p.resolve(op.assetId) : null;
-    if(!buf){ L.pending[op.slot] = op; return; }
+    if(!buf){
+      L.pending[op.slot] = op;
+      //ASK FOR IT. Only the lookahead track is ever prefetched by the scheduler, so the track
+      //that is due NOW — the first one after entering a region, or any whose lookahead was
+      //skipped — was deferred and never requested: the bed stayed silent for good on any host
+      //that streams on demand (the editor decodes every clip up front, which hid this).
+      if(p.prefetch) p.prefetch(op.assetId);
+      return;
+    }
     delete L.pending[op.slot];
     this._start(L, op, buf);
   };
@@ -182,7 +190,12 @@ Echo.runtime = Echo.runtime || {};
       if(!L.pending.hasOwnProperty(slot)) continue;
       var op = L.pending[slot];
       var buf = this.ports.resolve ? this.ports.resolve(op.assetId) : null;
-      if(!buf) continue;
+      if(!buf){
+        //Still not here (a fetch that failed, or was dropped, would otherwise never be retried).
+        //ensureAsset is idempotent while a load is in flight and negative-caches real failures.
+        if(this.ports.prefetch) this.ports.prefetch(op.assetId);
+        continue;
+      }
       delete L.pending[slot];
       this._start(L, op, buf);
     }

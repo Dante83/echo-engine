@@ -216,6 +216,18 @@ test('host: an undecoded track is DEFERRED, not skipped', () => {
   eq(plays[0][2].name, 'a', 'and it is the SAME track, not the one after it');
 });
 
+test('host: a deferred track REQUESTS its own asset (the due track, not just the lookahead)', () => {
+  //The scheduler only prefetches the NEXT track. The one due now was deferred and never asked for,
+  //so on a host that streams on demand the bed stayed silent for good.
+  const { host, log } = fakeHost({ resolve: () => null });
+  host.setPlaylists([makeList()]);
+  host.tick(0.1, {});
+  ok(log.some(l => l[0] === 'prefetch' && l[1] === 'a'), 'the first track is requested while it waits');
+  const before = log.filter(l => l[0] === 'prefetch' && l[1] === 'a').length;
+  host.tick(0.1, {});
+  ok(log.filter(l => l[0] === 'prefetch' && l[1] === 'a').length > before, 'and asked for again each tick until it lands (a dropped fetch is retried)');
+});
+
 test('host: outside the painted region nothing plays', () => {
   const { host, log } = fakeHost({ coverageAt: () => 0 });
   host.setPlaylists([makeList()]);

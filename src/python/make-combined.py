@@ -1,9 +1,13 @@
-import os, re
+import os, re, shutil, subprocess
 
 #Concatenate echo-engine's core + runtime source into a single dist bundle
 #consumable via <script src="dist/echo-engine.vX.Y.Z.js"></script>.
-#Adapted from a-faraway-land/src/python/make-combined.py (itself from A-Starry-Sky);
-#terser/minification stripped for v0.1 — re-add in a polish phase.
+#Adapted from a-faraway-land/src/python/make-combined.py (itself from A-Starry-Sky),
+#with the terser minify step from a-water. Writes, per build:
+#  echo-engine.<VERSION>.js / .min.js       — the page bundle, readable and minified
+#  echo-engine.master.js / .master.min.js   — the same, under a stable name
+#  echo-processor / physics-worker .js/.min.js — the standalone worklet and worker
+#Minifying needs terser (`npm i -g terser`); without it the readable files still build.
 #
 #Load order matters:
 #  Echo.js MUST be first — it defines the global `Echo` the rest attaches to.
@@ -14,7 +18,8 @@ import os, re
 #builds still produce a runnable bundle during development.
 
 OUTPUT_DIR = '../../dist/'
-OUTPUT_FILENAME = 'echo-engine.v0.2.0.js'
+VERSION = 'v0.1.0'
+LIB_NAME = 'echo-engine'
 
 #Explicit, dependency-ordered file list (paths relative to ../js/).
 JS_FILES = [
@@ -139,13 +144,33 @@ EXTRA_COPIES = [
 ]
 
 
+def minify(src_path, dst_path):
+    #terser reads the readable file and writes the .min.js next to it. Returns False
+    #(and leaves no half-written file) if terser is missing or fails.
+    try:
+        proc = subprocess.Popen(['terser', src_path, '--compress', '--mangle'],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = proc.communicate()
+    except FileNotFoundError:
+        print('terser not found; skipped ' + os.path.basename(dst_path) + ' (`npm i -g terser`)')
+        return False
+    if proc.returncode != 0 or not out:
+        print('terser failed on ' + os.path.basename(src_path) + ': ' + err.decode()[:400])
+        return False
+    with open(dst_path, 'wb') as w:
+        w.write(out)
+    print('Minified: %s (%d -> %d bytes)' % (dst_path, os.path.getsize(src_path), len(out)))
+    return True
+
+
 def main():
     #Anchor all paths to this script's location, not the caller's CWD, so the build
     #works from anywhere (repo root, src/python, an IDE run config, …).
     here = os.path.dirname(os.path.abspath(__file__))
     js_dir = os.path.join(here, '../js') + '/'
     out_dir = os.path.join(here, OUTPUT_DIR)
-    out_path = os.path.abspath(os.path.join(out_dir, OUTPUT_FILENAME))
+    out_path = os.path.abspath(os.path.join(out_dir, '%s.%s.js' % (LIB_NAME, VERSION)))
+    min_path = out_path[:-3] + '.min.js'
     os.makedirs(os.path.abspath(out_dir), exist_ok=True)
 
     #Strip any Node-only `if(typeof exports ...)` export blocks (the dual-env shim
@@ -165,6 +190,11 @@ def main():
         w.write('\n'.join(blocks))
 
     print('Combined file written: ' + out_path)
+    minified = minify(out_path, min_path)
+    master = os.path.abspath(os.path.join(out_dir, LIB_NAME + '.master.js'))
+    shutil.copyfile(out_path, master)
+    if minified:
+        shutil.copyfile(min_path, master[:-3] + '.min.js')
     if missing:
         print('  (skipped %d not-yet-created file(s): %s)' % (len(missing), ', '.join(missing)))
 
@@ -177,6 +207,7 @@ def main():
         with open(src, 'r') as r, open(dst, 'w') as w:
             w.write(r.read())
         print('Copied standalone: ' + dst)
+        minify(dst, dst[:-3] + '.min.js')
 
     #Copy any extra standalone files to one-or-more destinations (anchored to here).
     for rel, dests in EXTRA_COPIES:

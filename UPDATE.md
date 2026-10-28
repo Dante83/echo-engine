@@ -1,0 +1,32 @@
+**Version 0.1.0**
+
+* Added the **thread spine**: `SharedArrayBuffer` ring buffer and seqlock snapshot, with a
+  `MessagePort` fallback, so every feature works with or without cross-origin isolation.
+* Added the **AudioWorklet and physics-Worker fast path**, hosted by `ThreadedEngine`, which picks
+  SAB + Worker + Worklet, Worker only, or main thread automatically.
+* Added the **HRTF spatializer**: per-source chain, voice pool with stealing and a reverb bus.
+* Added the **recipe bank**: procedural voices (wind, water) render in one AudioWorklet at a
+  fraction of the cost of a node-graph voice. `bankVoices` sets how many sound at once and
+  `bankDirect` how many of those get their own HRTF panner.
+* Added **medium and material absorption**: ISO 9613-1 air, a ground and material table
+  (sourced and documented in `GROUND-ABSORPTION-SOURCES.md` and `ACOUSTIC-SURFACE-REGIMES.md`,
+  with `derive-ground-absorption.py` to regenerate it), and an underwater preset.
+* Added **terrain line of sight**: a hill between you and a source muffles it by Maekawa
+  diffraction, read from the land's own heights.
+* Added **baked probe fields**: the runtime side of a-faraway-land's acoustic bake, folded into
+  the streamer, adapter and resolver, so enclosed spaces sound enclosed.
+* Added the **emitter taxonomy**: point, cone, line and listener-attached, with area sampling
+  scaffolded.
+* Added the **ecotope rules engine** (biome x time x weather) and **playlists** for music beds
+  over painted regions.
+* Added **wind as statistics**: rather than a recording, the wind is built from aeroacoustics,
+  retuned in place every block from the live wind field. Near-ground terrain shelters the ear
+  from the wind, and the ear follows the local gust.
+* Added **moving water** (rivers, falls, surf) from the same recipe approach, with surf that
+  carries over distance and fades in and out smoothly.
+* Added **breakwater** (`tools/breakwater/`), a bench for listening to and fitting the water
+  recipes against reference recordings.
+* Added the **client-pull `SoundscapeStreamer`** and the `echo-soundscape` / `echo-emitter`
+  A-Frame components.
+* Added `src/python/make-combined.py`, which builds readable and terser-minified bundles
+  (`echo-engine.v0.1.0.min.js`) plus minified worklet and worker.
