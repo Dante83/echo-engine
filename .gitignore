@@ -37,3 +37,7 @@ Thumbs.db
 # Local-only stash for reference material (the research PDF, scratch notes) — kept out
 # of git to avoid large binaries in history.
 for_claub/
+
+# Footstep demo renders: ~8 MB of WAV each. Regenerate with tmp/footstep-demo/render-demo.js; only the small MP3
+# (footstep-synth-demo-matched.mp3) is kept in the repo.
+tmp/footstep-demo/*.wav
