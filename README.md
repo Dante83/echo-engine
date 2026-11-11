@@ -98,9 +98,6 @@ Put this on the `<a-scene>`.
 | `waterWade`        | Wading limbs as splash one-shots                                                | `false`            |
 | `waterSplashes`    | Splash one-shots (hands, kicks, floats)                                         | `false`            |
 | `waterLine`        | The camera's waterline plunge/surface sound                                     | `false`            |
-| `waterSea`         | The open sea: a diffuse bed from a-water's sea state wherever no beach is in range | `true`        |
-| `waterWake`        | Wading and swimming as a continuous voice per body (from a-water's wade/entry events) | `true`     |
-| `wakeGain`         | How loud the wake is                                                            | `1`                |
 | `terrainOcclusion` | Hills between you and a source muffle it (Maekawa diffraction)                  | `true`             |
 
 The wind and water layers are on by default and stay silent when the world has nothing to say.

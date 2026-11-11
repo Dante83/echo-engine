@@ -5895,8 +5895,7 @@ Echo.core.texture.WATER_RECIPES = {
     surf: 'surf', shore: 'surf', beach: 'surf', lap: 'lap', lake: 'lap',
     trickle: 'trickle', sheet: 'trickle', creek: 'creek', stream: 'creek', river: 'river',
     rapids: 'rapids', whitewater: 'rapids', fall: 'fall', waterfall: 'fall',
-    underwater: 'underwater', sea: 'sea', ocean: 'sea', wake: 'wake', wade: 'wake', swim: 'wake',
-    default: 'creek'
+    underwater: 'underwater', default: 'creek'
   },
   recipes: {
 
@@ -6041,63 +6040,6 @@ Echo.core.texture.WATER_RECIPES = {
         wobble: { cents: 300, rate: 1 } },
       { id: 'trickle', noise: 'pink',  filter: 'highpass', fc: 2500, q: 0.5, level: -24,
         amp: { A: 0.5, W: 0.4, S: 0.4 } }
-    ]},
-
-    //THE OPEN SEA (2026-11-11): what you hear out over the water with no beach in range — until
-    //now nothing at all, because every sea voice was a surf voice from a-land's shore scan.
-    //WaterLayer plays it on a ring of world-locked voices around the ear (see its THE OPEN SEA).
-    //SEEDS, not fitted — tune by ear in breakwater, then fit when there is a recording. Drivers:
-    //  W  a-water's Hs (m)                  the heave and the wash grow with the sea
-    //  T  a-water's Tp (s)                  everything breathes in wave GROUPS at ~1/T
-    //  e  WHITECAP COVERAGE, normalised: e = ½·(U/10)^3.41 — Monahan & O'Muircheartaigh (1980),
-    //     W(U) = 3.84e-6·U^3.41, so e = 0.5 at a 10 m/s wind (~1 % of the sea white). Breaking
-    //     crests are where nearly all open-ocean sound is made (bubbles again), so the hiss
-    //     scales with √coverage and only arrives once crests break at all (onset ≈ 5 m/s).
-    //  d  NEARNESS of the ear to the surface, 0..1 (1 swimming, 0 above ~3 m): the water
-    //     slapping right beside you, which only someone in it (or on a hull) hears.
-    //No sharp flutter anywhere: a sharp knock on a fast clock is "rain on a roof" (surf round 5).
-    //CALIBRATED (tmp/ocean-demo): −6 puts a 10 m/s open sea ~7 dB under 100 m of Hs 0.8 surf heard
-    //from 10 m, a 4 m/s breeze ~17 dB under it, and a gale on a 4 m sea about level with it.
-    sea: { id: 'sea', name: 'Open sea', gain: -6, layers: [
-      { id: 'heave', noise: 'brown', filter: 'lowpass', fc: 140, q: 0.7, level: -24,
-        amp: { W: 0.8 }, pitch: { W: -0.15 },
-        flutter: { rate: 0.125, rateOn: 'T', rateExp: -1, depth: 0.6, sharp: 0.1 } },
-      { id: 'wash', noise: 'pink', filter: 'bandpass', fc: 420, q: 0.6, level: -22,
-        amp: { W: 0.7 },
-        flutter: { rate: 0.125, rateOn: 'T', rateExp: -1, depth: 0.5, sharp: 0 } },
-      { id: 'whitecaps', noise: 'pink', filter: 'bandpass', fc: 1400, q: 0.5, level: -22,
-        amp: { e: 0.5, W: 0.3 }, onset: { on: 'e', at: 0.06, width: 0.08 },
-        flutter: { rate: 0.25, depth: 0.5, sharp: 0.1 } },
-      { id: 'hiss', noise: 'pink', filter: 'highpass', fc: 3500, q: 0.5, level: -32,
-        amp: { e: 0.5 }, onset: { on: 'e', at: 0.06, width: 0.08 },
-        flutter: { rate: 0.2, depth: 0.3, sharp: 0 } },
-      { id: 'slap', noise: 'pink', filter: 'bandpass', fc: 650, q: 1.1, level: -20,
-        amp: { W: 0.5 }, onset: { on: 'd', at: 0.5, width: 0.8 },
-        wobble: { cents: 250, rate: 1.2 },
-        flutter: { rate: 0.5, rateOn: 'T', rateExp: -1, depth: 0.6, sharp: 0.2 } }
-    ]},
-
-    //MOVING THROUGH WATER (2026-11-11): a wader's legs, a swimmer's strokes — a CONTINUOUS voice,
-    //not a string of one-shots (round 3's wade one-shots were a rat-tat-tat on the sea).
-    //WaterLayer folds a-water's wade/entry announcements per body into a leaky average, so a
-    //stroke is a swell of sound and stopping lets it drain. Drivers (see THE WAKE there):
-    //  v  speed through the water, m/s. Drag power ∝ ρ·C·A·v³, so amplitude ∝ v^1.5; spray and
-    //     the bubbly gurgle only arrive at speed (onset on v), as air is only entrained then.
-    //  A  wetted contact, rescaled so a 0.25 m² swimmer's waterline reads as the bundle's 100.
-    //  d  how deep the body sits, rescaled so half-submerged reads 0.3: deeper is lower and fuller.
-    //CALIBRATED (tmp/ocean-demo), from 4 m: a slow wade ~9 dB under that surf, running through
-    //the shallows about level with it (the round 3 anchor put a wade splash 4 dB under surf).
-    wake: { id: 'wake', name: 'Moving through water', gain: -3, layers: [
-      { id: 'swish', noise: 'pink', filter: 'bandpass', fc: 550, q: 0.7, level: -14,
-        amp: { A: 0.5, v: 1.5 }, pitch: { v: 0.2, d: -0.1 }, onset: { on: 'v', at: 0.25, width: 0.3 },
-        flutter: { rate: 1.2, rateOn: 'v', rateExp: 1, depth: 0.35, sharp: 0 } },
-      { id: 'churn', noise: 'brown', filter: 'lowpass', fc: 220, q: 0.7, level: -17,
-        amp: { A: 0.5, d: 1, v: 1 }, pitch: { d: -0.2 } },
-      { id: 'gurgle', noise: 'pink', filter: 'bandpass', fc: 1200, q: 1.4, level: -24,
-        amp: { A: 0.5, v: 2 }, onset: { on: 'v', at: 0.8, width: 0.6 },
-        wobble: { cents: 350, rate: 2 } },
-      { id: 'spray', noise: 'pink', filter: 'highpass', fc: 3000, q: 0.5, level: -30,
-        amp: { A: 0.5, v: 2.5 }, onset: { on: 'v', at: 1.5, width: 1 } }
     ]},
 
     //FITTED to underwater (freesound 179927, yosarrian) by echo-engine/tools/breakwater/fit:
@@ -8287,12 +8229,6 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //for now: they came out as "odd blurping noises" (Dante, 2026-10-05).
       waterSplashes: { type: 'boolean', default: false },
       waterLine: { type: 'boolean', default: false },
-      //THE OPEN SEA: a diffuse bed out over the water from a-water's sea state, wherever no beach
-      //is in range (which used to be silence). And THE WAKE: wading and swimming as a continuous
-      //voice per body, built from a-water's wade/entry announcements — not one-shots.
-      waterSea: { type: 'boolean', default: true },
-      waterWake: { type: 'boolean', default: true },
-      wakeGain: { type: 'number', default: 1 },
       //TERRAIN LINE OF SIGHT (core/los) from the land's own heights: a hill between you and a
       //source muffles it by Maekawa diffraction. The code was always here; nothing handed the
       //adapter a height sampler, so outdoors only the baked enclosure occluded — and on an open
@@ -8323,8 +8259,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //  echo.all()            everything back
       //Ids: 'wind:…' (wind layer; 'wind:ear:*' at your ears, 'wind:creak:*' tree creaks),
       //'water:w:<class>:…' (rivers: trickle/creek/river/rapids), 'water:fall:*', 'water:s:*'
-      //(surf), 'water:l:*' (lake laps), 'water:underwater', 'water:sea:*' (the open sea ring),
-      //'water:wake:*' (someone wading or swimming).
+      //(surf), 'water:l:*' (lake laps), 'water:underwater'.
       var self = this;
       window.echo = {
         who: function(n){ var w = self.adapter.who(n || 25); console.table(w); return w; },
@@ -8342,9 +8277,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       this.water = (this.data.water && Echo.runtime.WaterLayer)
         ? new Echo.runtime.WaterLayer({ adapter: this.adapter, gain: this.data.waterGain,
                                         splashGain: this.data.splashGain, wade: this.data.waterWade,
-                                        splashes: this.data.waterSplashes, line: this.data.waterLine,
-                                        sea: this.data.waterSea, wake: this.data.waterWake,
-                                        wakeGain: this.data.wakeGain })
+                                        splashes: this.data.waterSplashes, line: this.data.waterLine })
         : null;
 
       //AudioContext needs a user gesture; resume on first interaction (and on enter-vr).
@@ -10281,18 +10214,6 @@ if(typeof module !== 'undefined' && module.exports){ module.exports = Echo.runti
 //             draining off coming up. Keyed on a-water's own flip counter, which has the
 //             hysteresis the visuals use, so the sound cannot machine-gun on a wave at the lens.
 //
-//And two added 2026-11-11, for the two places that were silent:
-//  THE OPEN SEA  out over the water with no beach in range there was NOTHING: every sea voice was
-//             a surf voice, and surf voices only exist where a-land's shore scan finds a beach.
-//             Now a ring of world-locked voices around the ear plays the open-sea recipe from
-//             a-water's sea state (Hs, Tp, and whitecaps from its wind), each weighted by how
-//             much of its direction is water, at a level that follows the PLANE-SOURCE law
-//             for your height over the sea (see seaHeightGain). On unless `sea: false`.
-//  THE WAKE   wading and swimming were silent because wades were off as one-shots. The same
-//             announcements now feed a CONTINUOUS voice per body (see _wakeEvent): a leaky
-//             average of how fast and how much of it is moving through the waterline. On
-//             unless `wake: false`; it needs no splash one-shots.
-//
 //⚠ THE EAR IS THE CAMERA, not the character. echo-soundscape hands SceneAdapter the scene
 //camera, and a-water's submersion probe measures the same camera, so "under" means the same
 //thing to the eye and the ear. Hearing from Liam's head while the camera floats above him
@@ -10360,36 +10281,6 @@ Echo.runtime = Echo.runtime || {};
   var SPLASH_MAX_LIVE = 6;
   var SPLASH_VARIANTS = 4;
 
-  //THE OPEN SEA. Six voices on a ring (decorrelated noise all round you is what makes a field
-  //diffuse instead of a speaker), world-locked so turning your head turns the sea, not the
-  //sea with you. Each direction is probed for water at a few ranges, every SEA_PROBE_S.
-  var SEA_VOICES = 6;
-  var SEA_RING_M = 25;
-  var SEA_PROBE_M = [20, 60, 150];
-  var SEA_PROBE_S = 0.5;
-  var SEA_OPEN_TAU_S = 1.5;
-  //The plane-source law: a sea of uncorrelated sources per m² heard from height h gives
-  //I ∝ ∫ r dr / (h² + r²) = ½·ln(1 + R²/h²) out to radius R. R is how far the sea effectively
-  //sounds from (spreading plus air absorption); H0 the nearest an ear sits to it.
-  var SEA_PLANE_R_M = 400;
-  var SEA_H0_M = 1.5;
-  var SEA_MAX_DIST_M = 2000;
-  //Whitecaps (Monahan & O'Muircheartaigh 1980): coverage ∝ U^3.41; normalised to 0.5 at 10 m/s.
-  var WHITECAP_EXP = 3.41;
-
-  //THE WAKE. A body's announcements, averaged with a short memory: one stroke is a swell of
-  //sound τ long, a steady wade is a steady swish, and stopping drains it.
-  var WAKE_TAU_S = 0.3;
-  //a-water's interactors announce at most once per splashCooldown (0.15 s), so one limb moving
-  //steadily holds WAKE_TAU_S / 0.15 = 2 events in the average: divide by that to count limbs.
-  var WAKE_EVENTS_PER_LIMB = 2;
-  //The recipe's A and d are quoted at the bundle's reference (A 100, d 0.3); a wetted waterline
-  //of 0.25 m² (a swimmer's) and half-submerged map onto them.
-  var WAKE_A_REF_M2 = 0.25;
-  var WAKE_MAX = 4;
-  var WAKE_REF_DIST_M = 2;
-  var WAKE_JOIN_M = 3;              //anonymous announcements this close are the same body
-
   function WRm(){ return Echo.core.texture && Echo.core.texture.WaterRecipe; }
   function SPm(){ return Echo.core.texture && Echo.core.texture.WaterSplash; }
   function num(v, d){ v = +v; return (v === v && v !== Infinity && v !== -Infinity) ? v : d; }
@@ -10408,14 +10299,6 @@ Echo.runtime = Echo.runtime || {};
     //Splash one-shots and the waterline's plunge/surface: off for now (see the header).
     this.splashes = opts.splashes === true;
     this.line = opts.line === true;
-    //The open sea and the wake: on (see the header).
-    this.seaBed = opts.sea !== false;
-    this.wake = opts.wake !== false;
-    this.wakeGain = opts.wakeGain == null ? 1 : opts.wakeGain;
-    this._sea = null;           //[{ entry, desc, dx, dz, open, target }] once the sea is heard
-    this._seaProbeAt = -Infinity;
-    this._wakes = [];           //[{ src, entry, desc, n, sv, sr2, sf, sx, sy, sz }]
-    this._camOverWater = false; //a-water: the camera is over water, not dry ground
     //Host samplers, all optional: terrain height (NaN unknown), and a-water's breaker at a
     //beach point (ARestlessOcean.getSurfAt's signature).
     this.heightAt = opts.heightAt || null;
@@ -10546,9 +10429,6 @@ Echo.runtime = Echo.runtime || {};
     sea.Tp = num(st.Tp, CALM_TP_S);
     var dx = num(st.dirX, 1), dz = num(st.dirZ, 0), l = Math.sqrt(dx * dx + dz * dz);
     sea.dirX = l > 1e-6 ? dx / l : 1; sea.dirZ = l > 1e-6 ? dz / l : 0;
-    var wx = num(st.windX, 0), wz = num(st.windZ, 0);
-    sea.U = Math.sqrt(wx * wx + wz * wz);
-    sea.level = num(st.seaLevel, 0);
     return this;
   };
 
@@ -10638,149 +10518,7 @@ Echo.runtime = Echo.runtime || {};
         drv.Sn = this._crests(rec, drv.S, fdt);
       }
     }
-    this._tickSea(fdt);
-    this._tickWakes(fdt);
     return this;
-  };
-
-  //--- the open sea --------------------------------------------------------------------------
-
-  //Level of a sea of uncorrelated sources heard from `h` metres above it, relative to an ear at
-  //SEA_H0_M: √(ln(1 + R²/h²) / ln(1 + R²/H0²)). Gentle — the sea loses ~6 dB from 2 m to 100 m
-  //up, where a point source would lose 34 — because climbing trades loudness for MORE sea.
-  WaterLayer.seaHeightGain = function(h){
-    var H = h > SEA_H0_M ? h : SEA_H0_M, R2 = SEA_PLANE_R_M * SEA_PLANE_R_M;
-    return Math.sqrt(Math.log(1 + R2 / (H * H)) / Math.log(1 + R2 / (SEA_H0_M * SEA_H0_M)));
-  };
-
-  //Whitecap coverage as the recipe's `e`: ½·(U/10)^3.41, capped (a gale is not 40× louder).
-  WaterLayer.whitecaps = function(U){
-    var e = 0.5 * Math.pow(Math.max(0, num(U, 0)) / 10, WHITECAP_EXP);
-    return e > 4 ? 4 : e;
-  };
-
-  //How much of direction (dx, dz) from (x, z) is sea, 0..1: the probes that land on water.
-  //Unknown ground (NaN) counts as sea only when the camera itself is over water — far out past
-  //a-land's world there are no heights at all, but on land it is an unstreamed tile.
-  WaterLayer.prototype._openness = function(x, z, dx, dz){
-    var lvl = this.sea.level || 0, wet = 0;
-    if(!this.heightAt) return this._camOverWater ? 1 : 0;
-    for(var i = 0; i < SEA_PROBE_M.length; i++){
-      var h = this.heightAt(x + dx * SEA_PROBE_M[i], z + dz * SEA_PROBE_M[i]);
-      if(!(h === h)){ if(this._camOverWater) wet++; }
-      else if(h < lvl - 0.2) wet++;
-    }
-    return wet / SEA_PROBE_M.length;
-  };
-
-  WaterLayer.prototype._tickSea = function(dt){
-    var R = WRm(), ad = this.adapter;
-    //Only once a-water has said there IS a sea: with no ocean on the page there is nothing to hear.
-    var on = this.seaBed && R && ad && this.sea.valid && ad.listenerPos;
-    if(!on){ if(this._sea) this._dropSea(); return; }
-    var lp = ad.listenerPos, i, v;
-    if(!this._sea){
-      this._sea = [];
-      var recipe = R.recipeFor('sea');
-      for(i = 0; i < SEA_VOICES; i++){
-        var a = i * 2 * Math.PI / SEA_VOICES;
-        var desc = { kind: 'recipe', model: 'WaterRecipe', cls: 'sea', recipe: recipe, drivers: { gain: 0 } };
-        var entry = { id: 'water:sea:' + i, kind: 'point', assetId: null, loop: true, volume: 1,
-                      refDistance: SEA_RING_M, maxDistance: SEA_MAX_DIST_M,
-                      position: { x: lp.x, y: this.sea.level || 0, z: lp.z }, textureDesc: desc };
-        this._sea.push({ entry: entry, desc: desc, dx: Math.sin(a), dz: Math.cos(a), open: 0, target: 0 });
-        ad.extraEmitters.push(entry);
-      }
-      this._seaProbeAt = -Infinity;
-    }
-    this._seaClock = (this._seaClock || 0) + dt;
-    if(this._seaClock - this._seaProbeAt >= SEA_PROBE_S){
-      this._seaProbeAt = this._seaClock;
-      for(i = 0; i < this._sea.length; i++){ v = this._sea[i]; v.target = this._openness(lp.x, lp.z, v.dx, v.dz); }
-    }
-    var lvl = this.sea.level || 0, ky = lvl + 0.5;
-    var h = lp.y - lvl, hg = WaterLayer.seaHeightGain(h);
-    var near = smooth01(1 - (h - 0.3) / 2.5);
-    var e = WaterLayer.whitecaps(this.sea.U), W = Math.max(0.02, this.sea.Hs);
-    var T = this.sea.Tp > 0.5 ? this.sea.Tp : CALM_TP_S;
-    var ko = 1 - Math.exp(-dt / SEA_OPEN_TAU_S);
-    var dy = lp.y - ky, dist = Math.sqrt(SEA_RING_M * SEA_RING_M + dy * dy);
-    //The pipeline's inverse law gives ρ/dist for a voice dist away; the sea is a plane, not a
-    //point, so undo that and apply the plane law instead. Air absorption and line of sight still
-    //come from the real distance: higher is duller, and a cliff edge still shades the sea.
-    var comp = hg * dist / SEA_RING_M;
-    for(i = 0; i < this._sea.length; i++){
-      v = this._sea[i];
-      v.open += (v.target - v.open) * ko;
-      var P = v.entry.position;
-      P.x = lp.x + v.dx * SEA_RING_M; P.y = ky; P.z = lp.z + v.dz * SEA_RING_M;
-      var d = v.desc.drivers;
-      d.W = W; d.T = T; d.e = e; d.d = near; d.S = 1;
-      //Power, not amplitude, splits between the voices and scales with how open each one is.
-      d.gain = this.gain * comp * Math.sqrt(v.open / SEA_VOICES);
-    }
-  };
-
-  WaterLayer.prototype._dropSea = function(){
-    if(!this._sea) return;
-    for(var i = 0; i < this._sea.length; i++) this._drop(this._sea[i].entry);
-    this._sea = null;
-  };
-
-  //--- the wake ------------------------------------------------------------------------------
-
-  //One a-water announcement into its body's running average. Bodies are told apart by the
-  //event's `source` (the A-Frame entity that owns the interactor), or by distance when anonymous.
-  WaterLayer.prototype._wakeEvent = function(e){
-    var sp = num(e.speed, 0);
-    if(!(sp > 0)) return;
-    var x = num(e.x, 0), y = num(e.y, 0), z = num(e.z, 0), c = null, i;
-    for(i = 0; i < this._wakes.length; i++){
-      var w = this._wakes[i];
-      if(e.source ? w.src === e.source
-                  : (!w.src && (w.sx / w.n - x) * (w.sx / w.n - x) + (w.sz / w.n - z) * (w.sz / w.n - z) < WAKE_JOIN_M * WAKE_JOIN_M)){ c = w; break; }
-    }
-    if(!c){
-      if(this._wakes.length >= WAKE_MAX) return;
-      c = { src: e.source || null, entry: null, desc: null, n: 0, sv: 0, sr2: 0, sf: 0, sx: 0, sy: 0, sz: 0 };
-      this._wakes.push(c);
-    }
-    //An entry (a foot going in, a hand slapping down) counts a little more than one wade tick:
-    //it is the start of the stroke, the loudest part.
-    var wgt = e.kind === 'entry' ? 1.5 : 1, r = Math.max(0.02, num(e.radius, 0.08));
-    var f = e.submerged == null ? 0.5 : Math.max(0, Math.min(1, num(e.submerged, 0.5)));
-    c.n += wgt; c.sv += wgt * sp; c.sr2 += wgt * r * r; c.sf += wgt * f;
-    c.sx += wgt * x; c.sy += wgt * y; c.sz += wgt * z;
-  };
-
-  WaterLayer.prototype._tickWakes = function(dt){
-    var R = WRm(), ad = this.adapter, k = Math.exp(-dt / WAKE_TAU_S);
-    for(var i = this._wakes.length - 1; i >= 0; i--){
-      var c = this._wakes[i];
-      c.n *= k; c.sv *= k; c.sr2 *= k; c.sf *= k; c.sx *= k; c.sy *= k; c.sz *= k;
-      if(c.n < 0.02 || !this.wake){
-        if(c.entry) this._drop(c.entry);
-        this._wakes.splice(i, 1);
-        continue;
-      }
-      if(!R || !ad) continue;
-      if(!c.entry){
-        c.desc = { kind: 'recipe', model: 'WaterRecipe', cls: 'wake', recipe: R.recipeFor('wake'), drivers: { gain: 0 } };
-        c.entry = { id: 'water:wake:' + (this._wakeN = (this._wakeN || 0) + 1), kind: 'point', assetId: null,
-                    loop: true, volume: 1, refDistance: WAKE_REF_DIST_M, maxDistance: 120,
-                    position: { x: c.sx / c.n, y: c.sy / c.n + 0.2, z: c.sz / c.n }, textureDesc: c.desc };
-        ad.extraEmitters.push(c.entry);
-      }
-      var P = c.entry.position, ref = (R.bundle && R.bundle.ref) || { A: 100, d: 0.3 };
-      P.x = c.sx / c.n; P.y = c.sy / c.n + 0.2; P.z = c.sz / c.n;
-      var d = c.desc.drivers;
-      d.v = c.sv / c.n;
-      //Wetted waterline: π r² per limb, limbs counted from how many announcements are live.
-      d.A = Math.PI * c.sr2 / WAKE_EVENTS_PER_LIMB / WAKE_A_REF_M2 * ref.A;
-      d.d = (c.sf / c.n) / 0.5 * ref.d;
-      //Presence: one announcement is a short swell (1 − e^−n), a sustained stroke full level.
-      d.gain = this.wakeGain * this.gain * (1 - Math.exp(-c.n));
-    }
   };
 
   //--- the medium and the line -------------------------------------------------------------
@@ -10791,7 +10529,6 @@ Echo.runtime = Echo.runtime || {};
     dt = dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016;
     this._clock += dt;
     var target = 0;
-    this._camOverWater = !!(state && state.valid && !state.overDry);
     if(state && state.valid && !state.overDry){
       //submersion is eye height above the surface: +BAND → 0, −BAND → 1.
       target = smooth01((BAND_M - num(state.submersion, 1e6)) / (2 * BAND_M));
@@ -10846,10 +10583,7 @@ Echo.runtime = Echo.runtime || {};
   //An a-water WaterInteraction impact: { kind, x, y, z, speed, radius, … }. Queued: the buffer
   //needs the AudioContext, which tickOneShots is handed.
   WaterLayer.prototype.impact = function(e){
-    if(!e || !this.enabled) return this;
-    //The wake hears wades and entries whether or not splash one-shots are on.
-    if(this.wake && (e.kind === 'wade' || e.kind === 'entry')) this._wakeEvent(e);
-    if(!this.splashes) return this;
+    if(!e || !this.enabled || !this.splashes) return this;
     if(e.kind === 'wade' && !this.wade) return this;
     if(this._pending.length > 16) this._pending.shift();
     this._pending.push(e);
@@ -10925,9 +10659,7 @@ Echo.runtime = Echo.runtime || {};
     for(var k in this.entries) if(this.entries.hasOwnProperty(k)) this._drop(this.entries[k].entry);
     for(var i = 0; i < this._live.length; i++) this._drop(this._live[i].entry);
     if(this._bed) this._drop(this._bed.entry);
-    this._dropSea();
-    for(var w = 0; w < this._wakes.length; w++) if(this._wakes[w].entry) this._drop(this._wakes[w].entry);
-    this.entries = {}; this._live = []; this._bed = null; this._pending.length = 0; this._wakes = [];
+    this.entries = {}; this._live = []; this._bed = null; this._pending.length = 0;
     this.submerged = 0;
     if(this.adapter.setMedium) this.adapter.setMedium(null, 0);
     return this;
@@ -10955,11 +10687,6 @@ Echo.runtime = Echo.runtime || {};
     return { voices: out.length, submerged: +this.submerged.toFixed(3), bed: !!this._bed,
              sea: { from: this.sea.valid ? 'a-water' : 'calm default', Hs: +this.sea.Hs.toFixed(2), Tp: +this.sea.Tp.toFixed(1) },
              starved: starved,
-             openSea: this._sea ? { open: this._sea.map(function(v){ return +v.open.toFixed(2); }),
-                                    whitecaps: +WaterLayer.whitecaps(this.sea.U).toFixed(3),
-                                    gain: +(this._sea[0].desc.drivers.gain || 0).toFixed(3) } : null,
-             wakes: this._wakes.map(function(c){ var d = c.desc ? c.desc.drivers : {};
-               return { v: +(+d.v || 0).toFixed(2), A: +(+d.A || 0).toFixed(1), gain: +(+d.gain || 0).toFixed(3) }; }),
              splashesLive: this._live.length, sources: out };
   };
 
