@@ -75,7 +75,8 @@ Echo.core.texture.WATER_RECIPES = {
     surf: 'surf', shore: 'surf', beach: 'surf', lap: 'lap', lake: 'lap',
     trickle: 'trickle', sheet: 'trickle', creek: 'creek', stream: 'creek', river: 'river',
     rapids: 'rapids', whitewater: 'rapids', fall: 'fall', waterfall: 'fall',
-    underwater: 'underwater', default: 'creek'
+    underwater: 'underwater', sea: 'sea', ocean: 'sea', wake: 'wake', wade: 'wake', swim: 'wake',
+    default: 'creek'
   },
   recipes: {
 
@@ -220,6 +221,63 @@ Echo.core.texture.WATER_RECIPES = {
         wobble: { cents: 300, rate: 1 } },
       { id: 'trickle', noise: 'pink',  filter: 'highpass', fc: 2500, q: 0.5, level: -24,
         amp: { A: 0.5, W: 0.4, S: 0.4 } }
+    ]},
+
+    //THE OPEN SEA (2026-11-11): what you hear out over the water with no beach in range — until
+    //now nothing at all, because every sea voice was a surf voice from a-land's shore scan.
+    //WaterLayer plays it on a ring of world-locked voices around the ear (see its THE OPEN SEA).
+    //SEEDS, not fitted — tune by ear in breakwater, then fit when there is a recording. Drivers:
+    //  W  a-water's Hs (m)                  the heave and the wash grow with the sea
+    //  T  a-water's Tp (s)                  everything breathes in wave GROUPS at ~1/T
+    //  e  WHITECAP COVERAGE, normalised: e = ½·(U/10)^3.41 — Monahan & O'Muircheartaigh (1980),
+    //     W(U) = 3.84e-6·U^3.41, so e = 0.5 at a 10 m/s wind (~1 % of the sea white). Breaking
+    //     crests are where nearly all open-ocean sound is made (bubbles again), so the hiss
+    //     scales with √coverage and only arrives once crests break at all (onset ≈ 5 m/s).
+    //  d  NEARNESS of the ear to the surface, 0..1 (1 swimming, 0 above ~3 m): the water
+    //     slapping right beside you, which only someone in it (or on a hull) hears.
+    //No sharp flutter anywhere: a sharp knock on a fast clock is "rain on a roof" (surf round 5).
+    //CALIBRATED (tmp/ocean-demo): −6 puts a 10 m/s open sea ~7 dB under 100 m of Hs 0.8 surf heard
+    //from 10 m, a 4 m/s breeze ~17 dB under it, and a gale on a 4 m sea about level with it.
+    sea: { id: 'sea', name: 'Open sea', gain: -6, layers: [
+      { id: 'heave', noise: 'brown', filter: 'lowpass', fc: 140, q: 0.7, level: -24,
+        amp: { W: 0.8 }, pitch: { W: -0.15 },
+        flutter: { rate: 0.125, rateOn: 'T', rateExp: -1, depth: 0.6, sharp: 0.1 } },
+      { id: 'wash', noise: 'pink', filter: 'bandpass', fc: 420, q: 0.6, level: -22,
+        amp: { W: 0.7 },
+        flutter: { rate: 0.125, rateOn: 'T', rateExp: -1, depth: 0.5, sharp: 0 } },
+      { id: 'whitecaps', noise: 'pink', filter: 'bandpass', fc: 1400, q: 0.5, level: -22,
+        amp: { e: 0.5, W: 0.3 }, onset: { on: 'e', at: 0.06, width: 0.08 },
+        flutter: { rate: 0.25, depth: 0.5, sharp: 0.1 } },
+      { id: 'hiss', noise: 'pink', filter: 'highpass', fc: 3500, q: 0.5, level: -32,
+        amp: { e: 0.5 }, onset: { on: 'e', at: 0.06, width: 0.08 },
+        flutter: { rate: 0.2, depth: 0.3, sharp: 0 } },
+      { id: 'slap', noise: 'pink', filter: 'bandpass', fc: 650, q: 1.1, level: -20,
+        amp: { W: 0.5 }, onset: { on: 'd', at: 0.5, width: 0.8 },
+        wobble: { cents: 250, rate: 1.2 },
+        flutter: { rate: 0.5, rateOn: 'T', rateExp: -1, depth: 0.6, sharp: 0.2 } }
+    ]},
+
+    //MOVING THROUGH WATER (2026-11-11): a wader's legs, a swimmer's strokes — a CONTINUOUS voice,
+    //not a string of one-shots (round 3's wade one-shots were a rat-tat-tat on the sea).
+    //WaterLayer folds a-water's wade/entry announcements per body into a leaky average, so a
+    //stroke is a swell of sound and stopping lets it drain. Drivers (see THE WAKE there):
+    //  v  speed through the water, m/s. Drag power ∝ ρ·C·A·v³, so amplitude ∝ v^1.5; spray and
+    //     the bubbly gurgle only arrive at speed (onset on v), as air is only entrained then.
+    //  A  wetted contact, rescaled so a 0.25 m² swimmer's waterline reads as the bundle's 100.
+    //  d  how deep the body sits, rescaled so half-submerged reads 0.3: deeper is lower and fuller.
+    //CALIBRATED (tmp/ocean-demo), from 4 m: a slow wade ~9 dB under that surf, running through
+    //the shallows about level with it (the round 3 anchor put a wade splash 4 dB under surf).
+    wake: { id: 'wake', name: 'Moving through water', gain: -3, layers: [
+      { id: 'swish', noise: 'pink', filter: 'bandpass', fc: 550, q: 0.7, level: -14,
+        amp: { A: 0.5, v: 1.5 }, pitch: { v: 0.2, d: -0.1 }, onset: { on: 'v', at: 0.25, width: 0.3 },
+        flutter: { rate: 1.2, rateOn: 'v', rateExp: 1, depth: 0.35, sharp: 0 } },
+      { id: 'churn', noise: 'brown', filter: 'lowpass', fc: 220, q: 0.7, level: -17,
+        amp: { A: 0.5, d: 1, v: 1 }, pitch: { d: -0.2 } },
+      { id: 'gurgle', noise: 'pink', filter: 'bandpass', fc: 1200, q: 1.4, level: -24,
+        amp: { A: 0.5, v: 2 }, onset: { on: 'v', at: 0.8, width: 0.6 },
+        wobble: { cents: 350, rate: 2 } },
+      { id: 'spray', noise: 'pink', filter: 'highpass', fc: 3000, q: 0.5, level: -30,
+        amp: { A: 0.5, v: 2.5 }, onset: { on: 'v', at: 1.5, width: 1 } }
     ]},
 
     //FITTED to underwater (freesound 179927, yosarrian) by echo-engine/tools/breakwater/fit:

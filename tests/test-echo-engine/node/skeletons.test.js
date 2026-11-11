@@ -56,6 +56,13 @@ test('underwater: applySlot muffles and collapses space', () => {
   ok(s[F.reverbSend] > 0, 'wetter underwater');
 });
 
+test('underwater: the waterline crossfade slides the LPF in log frequency', () => {
+  const s = slot();
+  s[F.lpfCutoff] = 22050; s[F.gain] = 1;
+  MED.applySlot(s, 0, MED.UNDERWATER, 0.5);
+  approx(s[F.lpfCutoff], Math.sqrt(22050 * MED.UNDERWATER.lpfCutoff), 1, 'half way under is half way in octaves (' + s[F.lpfCutoff].toFixed(0) + ' Hz)');
+});
+
 //--- emitters: point geometry ----------------------------------------------
 test('point emitter: writes listener-local pos + inverse-distance gain', () => {
   const e = new EM.PointEmitter({ id: 0, position: { x: 13, y: 0, z: 0 }, volume: 1, refDistance: 1 });

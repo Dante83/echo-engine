@@ -104,6 +104,36 @@ test('objects: yaw is respected', () => {
   approx(alongZ, 4, 1e-4, 'across its thickness');
 });
 
+test('objects: yaw turns the SAME way as a-faraway-land\'s bake (non-90° yaw)', () => {
+  //SoundProbeBake._fillObject's world→local map, verbatim: inside iff |rx| ≤ sx/2, |rz| ≤ sz/2.
+  const box = { x: 0, y: 0, z: 0, sx: 2, sy: 6, sz: 30, yaw: Math.PI / 6 };
+  const bakeInside = (x, z) => {
+    const c = Math.cos(box.yaw), s = Math.sin(box.yaw);
+    const rx = x * c - z * s, rz = x * s + z * c;
+    return Math.abs(rx) <= box.sx / 2 && Math.abs(rz) <= box.sz / 2;
+  };
+  //A point 10 m along the wall's long axis as the bake sees it: local (0, 10) → world.
+  const wx = 10 * Math.sin(box.yaw), wz = 10 * Math.cos(box.yaw);
+  ok(bakeInside(wx, wz), 'the bake has the wall there');
+  //A short vertical-ish segment through that point must be inside LOS's box too.
+  const d = LOS.segmentBoxDepth({ x: wx, y: 0.5, z: wz }, { x: wx, y: 5, z: wz }, box);
+  approx(d, 4.5, 1e-6, 'and so does line of sight');
+  //And the mirrored spot (where the old −yaw rotation put the wall) is empty.
+  const m = LOS.segmentBoxDepth({ x: -wx, y: 0.5, z: wz }, { x: -wx, y: 5, z: wz }, box);
+  eq(m, 0, 'not its mirror image');
+});
+
+test('terrain: the crest is the edge with the greatest path difference, not the tallest', () => {
+  //A 2 m bank 5 m from the ear and a 4 m ridge at mid-sightline over 400 m of flat ground.
+  //δ ≈ ½h²(1/d1 + 1/d2): the bank bends 0.40 m, the ridge 0.08 m — the bank is the edge.
+  const a = { x: 0, y: 0, z: 0 }, b = { x: 400, y: 0, z: 0 };
+  const both = (x) => (Math.abs(x - 5) < 1 ? 2 : (Math.abs(x - 200) < 3 ? 4 : -5));
+  const bankOnly = (x) => (Math.abs(x - 5) < 1 ? 2 : -5);
+  const o = LOS.terrainBands(a, b, (x) => both(x), 400, {});
+  const ob = LOS.terrainBands(a, b, (x) => bankOnly(x), 400, {});
+  approx(o.high, ob.high, 1e-9, 'the ridge does not displace the bank as the diffracting edge');
+});
+
 test('objects: two thin walls are not one thick one', () => {
   //MAX not SUM — summing makes a dense prop field read as a bunker.
   const a = { x: -5, y: 0, z: 0, sx: 2, sy: 6, sz: 40, yaw: 0 };

@@ -520,4 +520,108 @@ test('clear() hands everything back and clears the medium', async () => {
   eq(adapter.extraEmitters.length, 0); eq(adapter._medium, null);
 });
 
+//── the open sea ──────────────────────────────────────────────────────────────────────────────
+
+const SEA = { valid: true, Hs: 1.2, Tp: 7, dirX: 1, dirZ: 0, windX: 9, windZ: 0, seaLevel: 0 };
+const OVER_WATER = { valid: true, overDry: false, submersion: 3, underwater: false, flips: 0 };
+
+test('open sea: out over the water with no beach in range, the sea is HEARD', async () => {
+  const { buf, water, adapter } = await render((r) => {
+    r.adapter.listenerPos = { x: 5000, y: 3, z: 5000 };   //past the world: heightAt is NaN
+    r.water.heightAt = () => NaN;
+    r.water.setSeaState(SEA);
+    r.water.setCamera(OVER_WATER, 0.016);
+    r.water.tick(0.2);
+  }, 20);
+  const ids = adapter.extraEmitters.map(e => e.id).filter(id => /^water:sea:/.test(id));
+  eq(ids.length, 6, 'a ring of six world-locked voices');
+  ok(water.describe().openSea.open.every(o => o > 0.5), 'every direction is open sea');
+  ok(rms(buf) > 1e-5, 'audible (rms ' + rms(buf).toExponential(2) + ')');
+});
+
+test('open sea: none without a-water, and none deep inland', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  r.water.tick(0.016);
+  eq(r.water._sea, null, 'no sea state: no sea voices');
+  r.water.heightAt = () => 40;                             //solid land in every direction
+  r.water.setSeaState(SEA);
+  r.water.setCamera({ valid: true, overDry: true, submersion: 40, flips: 0 }, 0.016);
+  for(let f = 0; f < 60; f++) r.water.tick(0.1);
+  ok(r.water._sea.every(v => v.open < 1e-6 && v.desc.drivers.gain < 1e-6), 'inland the ring is silent');
+});
+
+test('open sea: half a coast — only the seaward voices play', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  r.water.heightAt = (x) => (x > 10 ? -20 : 15);           //sea to the east (+x), land to the west
+  r.water.setSeaState(SEA);
+  r.water.setCamera({ valid: true, overDry: true, submersion: 5, flips: 0 }, 0.016);
+  for(let f = 0; f < 60; f++) r.water.tick(0.1);
+  const east = r.water._sea.filter(v => v.dx > 0.5), west = r.water._sea.filter(v => v.dx < -0.5);
+  ok(east.every(v => v.open > 0.6) && west.every(v => v.open < 0.05), 'east open, west dry');
+});
+
+test('open sea: the plane law — climbing loses a few dB, not a point source\'s thirty', () => {
+  const G = (h) => 20 * Math.log10(WaterLayer.seaHeightGain(h));
+  approx(G(1.5), 0, 1e-9, 'unity at the ear on the water');
+  ok(G(100) < -4 && G(100) > -8, '100 m up: ' + G(100).toFixed(1) + ' dB');
+  ok(G(10) > G(100) && G(100) > G(400), 'monotonic with height');
+});
+
+test('open sea: whitecaps follow Monahan (U^3.41), and calm water has none audible', () => {
+  approx(WaterLayer.whitecaps(10), 0.5, 1e-12);
+  approx(WaterLayer.whitecaps(14) / WaterLayer.whitecaps(7), Math.pow(2, 3.41), 1e-9);
+  eq(WaterLayer.whitecaps(40), 4, 'capped: a gale is not 40x louder');
+  const R = WT.recipeFor('sea'), hiss = R.layers.find(l => l.id === 'hiss');
+  eq(WT.onset(hiss, { e: WaterLayer.whitecaps(3) }, WT.bundle.ref), 0, 'a 3 m/s breeze breaks no crests');
+  ok(WT.onset(hiss, { e: WaterLayer.whitecaps(12) }, WT.bundle.ref) > 0.99, 'a 12 m/s wind does');
+});
+
+//── the wake ──────────────────────────────────────────────────────────────────────────────────
+
+function wade(over){ return Object.assign({ kind: 'wade', x: 2, y: 0, z: -1, speed: 1.5, radius: 0.08, submerged: 0.5, source: 'liam' }, over || {}); }
+
+test('wake: wading is a continuous voice, heard with splashes OFF', async () => {
+  const { buf, adapter } = await render((r, f, ctx) => {
+    r.water.splashes = false;
+    if(f % 3 === 0){ r.water.impact(wade()); r.water.impact(wade({ x: 2.3 })); }
+    r.water.tick(0.016);
+    r.water.tickOneShots(ctx);
+  }, 20);
+  const w = adapter.extraEmitters.filter(e => /^water:wake:/.test(e.id));
+  eq(w.length, 1, 'one voice for one body, not a one-shot per limb');
+  eq(adapter.extraEmitters.filter(e => /^water:splash:/.test(e.id)).length, 0, 'and no one-shots');
+  ok(rms(buf) > 1e-5, 'audible (rms ' + rms(buf).toExponential(2) + ')');
+});
+
+test('wake: faster is louder; stopping drains it and frees the voice', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  const level = (speed) => {
+    r.water.clear();
+    for(let f = 0; f < 30; f++){ if(f % 9 === 0) r.water.impact(wade({ speed })); r.water.tick(0.016); }
+    const c = r.water._wakes[0];
+    return WT.totalAmp(c.desc.recipe, c.desc.drivers, WT.bundle);
+  };
+  const slow = level(0.6), fast = level(2.4);
+  ok(fast > slow * 4, 'drag power ∝ v³: 4× the speed is far louder (' + (20 * Math.log10(fast / slow)).toFixed(1) + ' dB)');
+  for(let f = 0; f < 200; f++) r.water.tick(0.016);
+  eq(r.water._wakes.length, 0, 'still water: the voice is gone');
+  ok(!r.adapter.extraEmitters.some(e => /^water:wake:/.test(e.id)), 'and handed back to the adapter');
+});
+
+test('wake: two swimmers are two voices; `wake: false` hears nothing', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  r.water.impact(wade()); r.water.impact(wade({ source: 'dante', x: 40 }));
+  r.water.tick(0.016);
+  eq(r.water._wakes.length, 2);
+  const off = new WaterLayer({ adapter: r.adapter, wake: false });
+  off.impact(wade()); off.tick(0.016);
+  eq(off._wakes.length, 0);
+});
+
+test('surf lines are power-normalised at the bundle\'s reference length', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR));
+  r.water.setSources([surf({ A: 120 })]); r.water.tick(0.016);
+  eq(r.water.entries['s:2:0'].entry.sourceRefLength, WT.bundle.ref.A);
+});
+
 done();

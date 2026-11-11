@@ -16,7 +16,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   //gains for non-Panner paths and assert them in tests against analytic truth) ---
   //ref = reference distance (full gain), max = clamp distance, rolloff = falloff rate.
   //`length` is used by 'line' only (see lineIntensity).
-  S.distanceGain = function(model, distance, ref, max, rolloff, length){
+  //`refLength` (line only, optional): see below.
+  S.distanceGain = function(model, distance, ref, max, rolloff, length, refLength){
     ref = ref || 1; max = max || 10000; rolloff = (rolloff == null) ? 1 : rolloff;
     var d = S.clamp(distance, ref, max);
     switch(model){
@@ -30,7 +31,14 @@ Echo.core.spatializer = Echo.core.spatializer || {};
         //3 dB per doubling (cylindrical spreading); well beyond, 6 dB (it has become a point).
         //⚠ The inverse law on a voice that stands for 100 m of breakers put surf 6 dB too quiet
         //at 100 m and ~9 dB at 250 m, which is the whole of "the wind drowns the sea".
-        if(!(length > 0)) return ref / d;
+        if(!(length > 0) && !(refLength > 0)) return ref / d;
+        //POWER-NORMALISED when the caller says what length its level was quoted for. A water
+        //recipe already scales its amplitude by √A (total power ∝ metres of beach), so the
+        //law must carry only how that power SPREADS: I ∝ (P/L)·∫dx/(d²+x²). Normalising at the
+        //reference distance for EVERY length (below) counted the length twice: a 400 m beach
+        //was +6 dB over a 100 m one standing 8 m from it (physics: +0.35 dB) and +12 dB far
+        //off (physics: +6). Anchored so a `refLength` line at `ref` is still exactly 1.
+        if(refLength > 0) return Math.sqrt(linePerMetre(d, length > 0 ? length : 0) / linePerMetre(ref, refLength));
         return Math.sqrt(lineIntensity(d, length) / lineIntensity(ref, length));
       case 'inverse':
       default:
@@ -42,6 +50,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   //a constant: ∫ dx / (d² + x²) over ±L/2 = (2/d)·atan(L/2d). Tends to L/d² (a point) as L → 0
   //and to π/d (an infinite line) as L → ∞.
   function lineIntensity(d, L){ return Math.atan(L / (2 * d)) / d; }
+  //The same per unit length (total power held fixed), → 1/(2d²) as L → 0.
+  function linePerMetre(d, L){ return L > 1e-9 ? lineIntensity(d, L) / L : 1 / (2 * d * d); }
 
   //--- geometry ---------------------------------------------------------------
   //Listener-local azimuth (rad, 0 = front, +right) / elevation (rad) / distance →

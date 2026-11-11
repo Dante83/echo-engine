@@ -110,25 +110,30 @@ Echo.core.los = Echo.core.los || {};
     var need = Math.ceil(flat / STEP_M);
     if(need > n) n = need > MAX_SAMPLES ? MAX_SAMPLES : need;
 
-    //Find the CREST: the sample that rises furthest above the straight line. That single
-    //point is the diffracting edge Maekawa's model is written for.
-    var worst = 0, cx = 0, cy = 0, cz = 0;
+    //Find the CREST: the blocking sample with the greatest PATH-LENGTH DIFFERENCE δ, which is
+    //the diffracting edge Maekawa's model is written for. ⚠ Not the one that rises furthest
+    //above the line: for a small rise h, δ ≈ ½h²(1/d1 + 1/d2), so a 2 m lip 5 m from the ear
+    //bends sound harder than a 4 m crest half way along a 400 m sightline (δ 0.40 vs 0.08 m).
+    //Picking by height chose the wrong edge whenever a near bank and a far ridge both blocked.
+    //Measured against the GRAZE fade below, height is still what says how deep we are.
+    var direct = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    var worst = 0, delta = 0;
     for(var i = 1; i < n; i++){
       var t = i / n;
       var px = a.x + dx * t, pz = a.z + dz * t;
       var h = heightAt(px, pz);
       if(h == null || h !== h) continue;          //unknown ground doesn't block
       var depth = h - (a.y + dy * t);
-      if(depth > worst){ worst = depth; cx = px; cy = h; cz = pz; }
+      if(!(depth > 0)) continue;
+      if(depth > worst) worst = depth;
+      //δ = (over this edge) − (straight through). Zero at the shadow boundary, growing as you
+      //move deeper behind the hill — which is the gradual ramp the depth model never had.
+      var d1 = Math.sqrt((px - a.x) * (px - a.x) + (h - a.y) * (h - a.y) + (pz - a.z) * (pz - a.z));
+      var d2 = Math.sqrt((b.x - px) * (b.x - px) + (b.y - h) * (b.y - h) + (b.z - pz) * (b.z - pz));
+      var dl = (d1 + d2) - direct;
+      if(dl > delta) delta = dl;
     }
     if(worst <= 0) return out;                    //clear line of sight
-
-    //δ = (over the crest) − (straight through). Zero at the shadow boundary, growing as you
-    //move deeper behind the hill — which is the gradual ramp the depth model never had.
-    var d1 = Math.sqrt((cx - a.x) * (cx - a.x) + (cy - a.y) * (cy - a.y) + (cz - a.z) * (cz - a.z));
-    var d2 = Math.sqrt((b.x - cx) * (b.x - cx) + (b.y - cy) * (b.y - cy) + (b.z - cz) * (b.z - cz));
-    var direct = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    var delta = (d1 + d2) - direct;
     if(!(delta > 0)) return out;
 
     //Fade the whole effect in over the first GRAZE_M of penetration, so a sightline exactly
@@ -165,7 +170,11 @@ Echo.core.los = Echo.core.los || {};
   //on the ground, matching _gatherAcousticBoxes). `fill` is read by objectBands, not here.
   L.segmentBoxDepth = function(a, b, box){
     var cy = box.y + box.sy * 0.5;                //centre height (boxes rest on the surface)
-    var c = Math.cos(-box.yaw || 0), s = Math.sin(-box.yaw || 0);
+    //⚠ cos(yaw), sin(yaw) — the SAME world→local map as a-faraway-land's
+    //SoundProbeBake._fillObject (rx = lx·cos − lz·sin, rz = lx·sin + lz·cos: the inverse of the
+    //instancer's Ry(yaw)). This used cos(−yaw)/sin(−yaw), the opposite turn, so every box not
+    //at a multiple of 90° was mirrored here relative to the bake: a wall at 30° stood at −30°.
+    var c = Math.cos(box.yaw || 0), s = Math.sin(box.yaw || 0);
     //Both endpoints into box-local space (translate, then un-yaw around Y).
     var ax = a.x - box.x, az = a.z - box.z;
     var bx = b.x - box.x, bz = b.z - box.z;

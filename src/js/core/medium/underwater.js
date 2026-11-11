@@ -56,8 +56,11 @@ Echo.core.medium = Echo.core.medium || {};
 
     //Pull LPF down toward the muffled target (take the lower of the two so an already
     //occluded source doesn't get BRIGHTER underwater).
+    //⚠ In LOG frequency: the waterline crossfade is this `amount`, and a linear-Hz lerp held
+    //11 kHz half way under (22 kHz → 600 Hz), so the muffling all arrived in the last few cm.
     var curLpf = floats[base + F.lpfCutoff] || 22050;
-    floats[base + F.lpfCutoff] = Math.min(curLpf, lerp(curLpf, preset.lpfCutoff));
+    var tgtLpf = preset.lpfCutoff > 0 ? preset.lpfCutoff : curLpf;
+    floats[base + F.lpfCutoff] = Math.min(curLpf, curLpf * Math.pow(tgtLpf / curLpf, amount));
     floats[base + F.hpfCutoff] = lerp(floats[base + F.hpfCutoff] || 20, preset.hpfCutoff);
     floats[base + F.reverbSend] = lerp(floats[base + F.reverbSend] || 0, preset.reverbSend);
 

@@ -30,3 +30,26 @@
   A-Frame components.
 * Added `src/python/make-combined.py`, which builds readable and terser-minified bundles
   (`echo-engine.v0.1.0.min.js`) plus minified worklet and worker.
+
+**Unreleased**
+
+* Added **the open sea**: out over the water, past any beach, the sea used to be silent (every sea
+  voice was a surf voice from a-land's shore scan). A ring of world-locked voices now plays an
+  open-sea recipe from a-water's sea state: heave and wash at the wave-group period, whitecaps
+  from the wind (Monahan & O'Muircheartaigh, coverage ∝ U^3.41), and the slap of water beside you
+  when your ear is at the surface. Its level follows the plane-source law for your height over the
+  sea, and each direction is weighted by how much of it is water. `waterSea` to turn it off.
+* Added **the wake**: wading and swimming as one continuous voice per body, built from a-water's
+  wade/entry announcements (a leaky average of speed, wetted area and depth; drag power ∝ v³),
+  rather than a one-shot per limb. Works with splash one-shots off. `waterWake`, `wakeGain`.
+* Fixed **line-of-sight box yaw**: boxes turned the opposite way to a-faraway-land's bake, so any
+  wall or crown not at a multiple of 90° was mirrored.
+* Fixed **terrain diffraction's crest**: the diffracting edge is now the one with the greatest
+  path-length difference, not the one that rises furthest above the sightline.
+* Fixed **occlusion and the waterline in perceptual units**: occlusion ducks in decibels, and the
+  occlusion and underwater LPF slides move in log frequency, so half-occluded or half-submerged
+  sounds half way there instead of barely changed.
+* Fixed **surf and lap line sources counting their length twice**: the recipe's √A already carries
+  how much beach there is, so the line law is now power-normalised at the recipe's reference length.
+* Added `tmp/ocean-demo/` (render script and a listening demo).
+

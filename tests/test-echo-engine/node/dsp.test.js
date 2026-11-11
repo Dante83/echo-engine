@@ -73,6 +73,18 @@ test('distanceGain: a finite line is cylindrical near, spherical far, and a poin
   approx(g(80, 0), 8 / 80, 1e-12, 'and no length at all falls back to it');
 });
 
+test('distanceGain: with a reference length the line law carries spreading only, not length again', () => {
+  const g = (d, L) => M.distanceGain('line', d, 8, 10000, 1, L, 100);
+  approx(g(8, 100), 1, 1e-12, 'the reference line at the reference distance is still exactly 1');
+  //A recipe adds +6 dB for 4× the beach (amp ∝ √A). Near the line the extra beach is mostly
+  //too far to matter, so the law must take nearly all of that back; far off, none of it.
+  const nearDb = 20 * Math.log10(2 * g(8, 400) / g(8, 100));
+  const farDb = 20 * Math.log10(2 * g(5000, 400) / g(5000, 100));
+  ok(nearDb > 0 && nearDb < 1, '8 m from 400 m vs 100 m of beach: +' + nearDb.toFixed(2) + ' dB (physics: +0.35)');
+  approx(farDb, 6.02, 0.05, 'far off, the 4× longer beach is 4× the power');
+  approx(g(80, 0), Math.sqrt((1 / (2 * 80 * 80)) / (Math.atan(100 / 16) / 8 / 100)), 1e-9, 'zero length is a point of the same power');
+});
+
 test('distanceGain: inverse model is closed-form 1/d', () => {
   approx(M.distanceGain('inverse', 1, 1, 10000, 1), 1.0, 1e-9);
   approx(M.distanceGain('inverse', 2, 1, 10000, 1), 0.5, 1e-9);

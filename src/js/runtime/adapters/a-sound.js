@@ -80,6 +80,12 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //for now: they came out as "odd blurping noises" (Dante, 2026-10-05).
       waterSplashes: { type: 'boolean', default: false },
       waterLine: { type: 'boolean', default: false },
+      //THE OPEN SEA: a diffuse bed out over the water from a-water's sea state, wherever no beach
+      //is in range (which used to be silence). And THE WAKE: wading and swimming as a continuous
+      //voice per body, built from a-water's wade/entry announcements — not one-shots.
+      waterSea: { type: 'boolean', default: true },
+      waterWake: { type: 'boolean', default: true },
+      wakeGain: { type: 'number', default: 1 },
       //TERRAIN LINE OF SIGHT (core/los) from the land's own heights: a hill between you and a
       //source muffles it by Maekawa diffraction. The code was always here; nothing handed the
       //adapter a height sampler, so outdoors only the baked enclosure occluded — and on an open
@@ -110,7 +116,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //  echo.all()            everything back
       //Ids: 'wind:…' (wind layer; 'wind:ear:*' at your ears, 'wind:creak:*' tree creaks),
       //'water:w:<class>:…' (rivers: trickle/creek/river/rapids), 'water:fall:*', 'water:s:*'
-      //(surf), 'water:l:*' (lake laps), 'water:underwater'.
+      //(surf), 'water:l:*' (lake laps), 'water:underwater', 'water:sea:*' (the open sea ring),
+      //'water:wake:*' (someone wading or swimming).
       var self = this;
       window.echo = {
         who: function(n){ var w = self.adapter.who(n || 25); console.table(w); return w; },
@@ -128,7 +135,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       this.water = (this.data.water && Echo.runtime.WaterLayer)
         ? new Echo.runtime.WaterLayer({ adapter: this.adapter, gain: this.data.waterGain,
                                         splashGain: this.data.splashGain, wade: this.data.waterWade,
-                                        splashes: this.data.waterSplashes, line: this.data.waterLine })
+                                        splashes: this.data.waterSplashes, line: this.data.waterLine,
+                                        sea: this.data.waterSea, wake: this.data.waterWake,
+                                        wakeGain: this.data.wakeGain })
         : null;
 
       //AudioContext needs a user gesture; resume on first interaction (and on enter-vr).

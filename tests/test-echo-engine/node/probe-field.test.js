@@ -85,8 +85,8 @@ test('applySlot: band deltas collapse to gain duck + LPF darken, room raises the
   const floats = new Float32Array(T.FIELDS_PER_SOURCE);
   floats[F.flags] = 1; floats[F.gain] = 1; floats[F.lpfCutoff] = 20000; floats[F.reverbSend] = 0.1;
   PF.applySlot(floats, 0, { low: 0.4, mid: 0.6, high: 0.8 }, { reverbGain: 0.8 });
-  approx(floats[F.gain], 1 - 0.85 * 0.5, 1e-6, 'gain ducked by mean(low,mid) — leaking bass keeps level');
-  approx(floats[F.lpfCutoff], 20000 + (1200 - 20000) * 0.8, 1e-3, 'LPF slid by the HIGH delta');
+  approx(floats[F.gain], Math.pow(0.15, 0.5), 1e-6, 'gain ducked by mean(low,mid), in dB — leaking bass keeps level');
+  approx(floats[F.lpfCutoff], 20000 * Math.pow(1200 / 20000, 0.8), 1e-3, 'LPF slid by the HIGH delta, in log frequency');
   approx(floats[F.reverbSend], 0.8 * (1 - 0.7 * 0.6), 1e-6, 'send raised to the room, cut by mid occlusion');
   //Un-occluded source in a wet room: gain untouched, send lifted all the way.
   const f2 = new Float32Array(T.FIELDS_PER_SOURCE);

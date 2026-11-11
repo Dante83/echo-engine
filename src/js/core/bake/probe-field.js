@@ -123,10 +123,17 @@ Echo.core.bake = Echo.core.bake || {};
     if(floats[base + F.flags] & T.FLAG_DRY) return floats;
     var oGain = occ ? (occ.low + occ.mid) * 0.5 : 0;
     var oHigh = occ ? occ.high : 0;
-    if(oGain > 0) floats[base + F.gain] *= (1 - OCC_GAIN_CUT * oGain);
+    //IN DECIBELS, not amplitude. Occlusion is a dB-like quantity (terrain LOS writes Maekawa's
+    //dB / MAX_ATT_DB into it), so the duck is (1 − OCC_GAIN_CUT)^o: the same −16.5 dB when fully
+    //occluded as before, but HALF the dB at half occlusion. The linear 1 − 0.85·o gave only
+    //−1.6 dB at Maekawa's 5 dB shadow edge and −3.8 dB for a 10 dB hill: diffraction squashed.
+    if(oGain > 0) floats[base + F.gain] *= Math.pow(1 - OCC_GAIN_CUT, oGain);
+    //And the LPF slides in LOG frequency (geometric lerp). A linear Hz slide from 20 kHz to
+    //1.2 kHz sat at 10.6 kHz at half occlusion — inaudibly dull — and did all its muffling in
+    //the last tenth; per octave it is 4.9 kHz, the middle of the ramp the ear hears.
     if(oHigh > 0){
       var lpf = floats[base + F.lpfCutoff];
-      if(lpf > OCC_LPF_FLOOR) floats[base + F.lpfCutoff] = lpf + (OCC_LPF_FLOOR - lpf) * oHigh;
+      if(lpf > OCC_LPF_FLOOR) floats[base + F.lpfCutoff] = lpf * Math.pow(OCC_LPF_FLOOR / lpf, oHigh);
     }
     if(listenerSample){
       var oMid = occ ? occ.mid : 0;
