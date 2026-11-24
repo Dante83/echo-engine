@@ -81,7 +81,7 @@ function renderBank(recipe, model, drv, sec){
   const buf = new Float32Array(Bank.HEADER + L.length * Bank.PER_LAYER + 1), t = {};
   buf[0] = 1; buf[1] = 1; buf[2] = 1; buf[3] = 22050; buf[4] = 10; buf[5] = 0; buf[6] = 0; buf[7] = 1; buf[8] = 0; buf[9] = -1; buf[10] = L.length;
   const solo = model.soloing(recipe);
-  for(let i = 0, p = 11; i < L.length; i++, p += 7){
+  for(let i = 0, p = 11; i < L.length; i++, p += Bank.PER_LAYER){
     model.targets(L[i], recipe, drv, model.bundle, solo, t);
     buf[p] = t.amp; buf[p + 1] = t.fc; buf[p + 2] = t.q; buf[p + 3] = t.amp * t.depth; buf[p + 4] = t.rate; buf[p + 5] = t.cents; buf[p + 6] = t.wobRate;
   }
@@ -445,7 +445,7 @@ test('RecipeBank: synthetic fallback while a clip loads, the recording once read
   const recipe = { id: 'c', gain: 0, layers: [{ id: 'bed', clip: 'creekX', filter: 'none', level: 0 },
     { id: 'fb', fallbackOnly: true, noise: 'pink', filter: 'bandpass', fc: 800, q: 0.7, level: 0 }] };
   B.add(1, { kind: 'recipe', model: 'WaterRecipe', recipe, drivers: {} }); B.records[1].gain = 1;
-  const amps = () => { const p = sent[sent.length - 1].buf; return [p[11], p[18]]; };   //clip layer, fallback layer
+  const amps = () => { const p = sent[sent.length - 1].buf; return [p[11], p[11 + Bank.PER_LAYER]]; };   //clip layer, fallback layer
   B.pump(true); let [c, f] = amps(); ok(c === 0 && f > 0, 'loading: fallback only (' + c + ', ' + f + ')');
   B._clips.creekX = 'ready'; B.pump(true); [c, f] = amps(); ok(c > 0 && f === 0, 'ready: the recording only');
   B._clips.creekX = 'failed'; B.pump(true); [c, f] = amps(); ok(c === 0 && f > 0, 'failed: fallback for good');
@@ -487,8 +487,11 @@ function loopBank(names){
   return b;
 }
 function loopSpec(clip){ return { kind: 'noise', clip, play: 'loop', colour: 'white', sharp: -1, wob: false, filter: 'none' }; }
+function loopPacket(amp, mix){
+  const p = new Float32Array(1 + Bank.HEADER + Bank.PER_LAYER); p.set([1, 1, 1, 22050, 10, 0, 0, 1, 0, -1, 1, amp, 1000, 0.7, 0, 1, 0, 1, mix || 0]); return p;
+}
 function renderLoop(b, sec, amp, onBlock){
-  const p = new Float32Array(18); p.set([1, 1, 1, 22050, 10, 0, 0, 1, 0, -1, 1, amp, 1000, 0.7, 0, 1, 0, 1]); b.message({ t: 'p', buf: p });
+  b.message({ t: 'p', buf: loopPacket(amp, 0) });
   const n = Math.round(SR * sec), out = new Float32Array(n), Q = 128, bus = [...Array(16)].map(() => new Float32Array(Q)), z = new Float32Array(Q);
   for(let s = 0; s < n; s += Q){ if(onBlock) onBlock(s / SR); for(const a of bus) a.fill(0); b.process({ bus, rev: z, head: [z, z], direct: null }, Q); out.set(bus[0].subarray(0, Math.min(Q, n - s)), s); }
   return out;
@@ -512,6 +515,26 @@ test('loop clip: a VARIANT switch crosses over 2 s at constant level, no gap, no
   for(const v of lv) approx(v, ref, 1.0, 'window level ' + v.toFixed(2) + ' dB');
   ok(maxStep(x.subarray(SR)) < 1.3 * maxStep(norm(seamless(3, 300))), 'no click');
 });
+test('BLEND in the worklet: sweeping slot 1 in keeps the level (equal power), no click, and a slot-1 swap crossfades', () => {
+  const b = loopBank([['A', seamless(3, 200)], ['B', seamless(3, 300)], ['C', seamless(3, 450)]]);
+  b.message({ t: 'add', id: 1, layers: [Object.assign(loopSpec('A'), { clip2: 'B' })] });
+  //0 → 1 over 3 s, then (at the far end, slot 0 silent) slot 1 swaps B → C and comes back down
+  const mixAt = (t) => t < 1 ? 0 : (t < 4 ? (t - 1) / 3 : 1);
+  const x = renderLoop(b, 7, 1, (t) => {
+    b.message({ t: 'p', buf: loopPacket(1, mixAt(t)) });
+    if(Math.abs(t - 4.5) < 1.5e-3) b.message({ t: 'layers', id: 1, layers: [Object.assign(loopSpec('A'), { clip2: 'C' })] });
+  });
+  const win = SR / 10, ref = 20 * Math.log10(0.25);
+  for(let s0 = SR; s0 + win <= 6.8 * SR; s0 += win){
+    const v = 20 * Math.log10(rms(x.subarray(s0, s0 + win)));
+    approx(v, ref, 1.0, 'window at ' + (s0 / SR).toFixed(1) + ' s: ' + v.toFixed(2) + ' dB');
+  }
+  ok(maxStep(x.subarray(SR)) < 1.3 * maxStep(norm(seamless(3, 450))), 'no click');
+  //and it really is the mix: at 2.5 s (m = ½) both tones are there
+  const seg = x.subarray(Math.round(2.4 * SR), Math.round(2.6 * SR));
+  const tone = (hz) => { let re = 0, im = 0; for(let i = 0; i < seg.length; i++){ re += seg[i] * Math.cos(2 * Math.PI * hz * i / SR); im += seg[i] * Math.sin(2 * Math.PI * hz * i / SR); } return Math.hypot(re, im) / seg.length; };
+  ok(tone(200) > 0.05 && tone(300) > 0.05, 'halfway: both recordings sound (' + tone(200).toFixed(3) + ', ' + tone(300).toFixed(3) + ')');
+});
 test('RecipeBank.loopSeam: trims encoder priming/padding and the wrap stays smooth', () => {
   const RB = S.RecipeBank, body = norm(seamless(2, 150)), pad = new Float32Array(SR * 2 + 2048);
   pad.set(body, 1024);                                              //AAC-like: silence at both ends
@@ -524,17 +547,41 @@ test('RecipeBank variants: nearest by drivers (log distance), hysteresis, and it
   const r = await rig(0.1, { bankVoices: 8, bankDirect: 0 });
   const B = r.engine.bank;
   B._clips = { a: 'ready', b: 'loading' };
-  const L = { id: 'bed', clips: [{ name: 'a', at: { W: 0.01 } }, { name: 'b', at: { W: 0.1 } }], select: { W: 1 }, play: 'loop', filter: 'none', level: 0 };
+  const L = { id: 'bed', blend: false, clips: [{ name: 'a', at: { W: 0.01 } }, { name: 'b', at: { W: 0.1 } }], select: { W: 1 }, play: 'loop', filter: 'none', level: 0 };
   B.add(1, { kind: 'recipe', model: 'WaterRecipe', recipe: { id: 'x', gain: 0, layers: [L] }, drivers: { W: 0.012 } });
   const rec = B.records[1];
-  eq(B._variant(rec, L, 0), 'a', 'near a');
+  eq(B._variant(rec, L, 0).a, 'a', 'near a');
   rec.desc.drivers.W = 0.035;                                       //a hair nearer b (√(0.01·0.1) = 0.0316)
-  eq(B._variant(rec, L, 0), 'a', 'hysteresis: stays on a');
+  eq(B._variant(rec, L, 0).a, 'a', 'hysteresis: stays on a');
   rec.desc.drivers.W = 0.08;
-  eq(B._variant(rec, L, 0), 'a', 'b wanted but still loading: stays on a');
+  eq(B._variant(rec, L, 0).a, 'a', 'b wanted but still loading: stays on a');
   B._clips.b = 'ready';
-  eq(B._variant(rec, L, 0), 'b', 'b loaded: switches');
+  eq(B._variant(rec, L, 0).a, 'b', 'b loaded: switches');
   eq(B._layerSpecs(rec).specs[0].play, 'loop', 'spec carries play: loop');
+});
+test('RecipeBank BLEND: the two nearest, equal power by distance, slots kept by identity', async () => {
+  const r = await rig(0.1, { bankVoices: 8, bankDirect: 0 });
+  const B = r.engine.bank;
+  B._clips = { a: 'ready', b: 'ready', c: 'ready' };
+  const L = { id: 'bed', clips: [{ name: 'a', at: { v: 0.5 } }, { name: 'b', at: { v: 1 } }, { name: 'c', at: { v: 2 } }], select: { v: 1 }, play: 'loop', filter: 'none', level: 0 };
+  B.add(1, { kind: 'recipe', model: 'WaterRecipe', recipe: { id: 'x', gain: 0, layers: [L] }, drivers: { v: 0.5 } });
+  const rec = B.records[1], at = (v) => { rec.desc.drivers.v = v; return B._variant(rec, L, 0); };
+  let o = at(0.5);
+  eq(o.a, 'a'); approx(o.m, 0, 1e-3, 'at a recording: only it');
+  o = at(Math.SQRT1_2);                                             //halfway (log) from a to b
+  eq(o.a + o.b, 'ab'); approx(o.m, 0.5, 1e-3, 'halfway: an even share');
+  let last = o.m, mono = true;
+  for(let v = 0.72; v <= 0.999; v += 0.02){ o = at(v); if(o.a !== 'a' || o.b !== 'b' || o.m < last - 1e-9) mono = false; last = o.m; }
+  ok(mono && last > 0.9, 'toward b: b\'s share grows smoothly, slots unchanged (' + last.toFixed(3) + ')');
+  o = at(1.3);
+  eq(o.b, 'b', 'past b: b keeps the slot it had…');
+  eq(o.a, 'c', '…and the slot a left (at ~zero weight) takes c');
+  ok(o.m > 0.5, 'b still the larger share near b (' + o.m.toFixed(3) + ')');
+  B._clips.c = 'loading';
+  o = at(1.6);
+  approx(o.m, 1, 1e-9, 'c still loading: b alone');
+  const sp = B._layerSpecs(rec).specs[0];
+  ok(sp.clip && sp.clip2, 'the spec carries both slots');
 });
 test('RecipeBank: decoded loop clips nobody plays are evicted beyond the cap', async () => {
   const r = await rig(0.1, { bankVoices: 8, bankDirect: 0 });

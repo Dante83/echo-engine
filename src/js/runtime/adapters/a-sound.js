@@ -80,6 +80,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //for now: they came out as "odd blurping noises" (Dante, 2026-10-05).
       waterSplashes: { type: 'boolean', default: false },
       waterLine: { type: 'boolean', default: false },
+      //THE OPEN SEA: a ring of recorded ocean around the ear out over open water, wherever no beach
+      //is in range (which was silence). From a-water's sea state; silent with no ocean on the page.
+      waterSea: { type: 'boolean', default: true },
       //Body-in-water recordings (WaterContact) whose `above` stem has a CC BY sample in it have an
       //all-CC0 alternative; true picks those (no attribution needed, a little less splash).
       waterContactCC0: { type: 'boolean', default: false },
@@ -116,7 +119,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //  echo.all()            everything back
       //Ids: 'wind:…' (wind layer; 'wind:ear:*' at your ears, 'wind:creak:*' tree creaks),
       //'water:w:<class>:…' (rivers: trickle/creek/river/rapids), 'water:fall:*', 'water:s:*'
-      //(surf), 'water:l:*' (lake laps), 'water:underwater'.
+      //(surf), 'water:l:*' (lake laps), 'water:underwater', 'water:sea:*' (the open sea ring).
       var self = this;
       window.echo = {
         who: function(n){ var w = self.adapter.who(n || 25); console.table(w); return w; },
@@ -134,7 +137,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       this.water = (this.data.water && Echo.runtime.WaterLayer)
         ? new Echo.runtime.WaterLayer({ adapter: this.adapter, gain: this.data.waterGain,
                                         splashGain: this.data.splashGain, wade: this.data.waterWade,
-                                        splashes: this.data.waterSplashes, line: this.data.waterLine })
+                                        splashes: this.data.waterSplashes, line: this.data.waterLine,
+                                        sea: this.data.waterSea })
         : null;
       //A BODY IN WATER (core/texture/WaterContact): the recorded strides, strokes, kicks, entries,
       //breath releases and mud steps a body's owner asks for (a-loveable-avatar's loveable-sounds).

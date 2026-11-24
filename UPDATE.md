@@ -33,6 +33,16 @@
 
 **Unreleased**
 
+* Added **blending between the recorded water variants**: every recorded bed (rivers, falls, surf, lake
+  shores, the open sea, under the surface) plays its two nearest recordings at once, equal power, the
+  second's share growing from nothing at a recording to half way between two. The drivers now sweep
+  smoothly through the 15 recordings instead of stepping. `blend: false` on a layer keeps the old pick.
+* Added **depth on rivers**: within its class (which depth already chooses), a deeper stream plays its
+  recording slower and lower, measured from that class's own typical depth.
+* Brought back **the open sea**, now from the WaterSounds ocean recordings: a ring of four world-locked
+  voices out over open water, at the plane-source level for your height, wherever no beach is in range
+  (which was silence). `waterSea: false` turns it off. Under the open sea the bed is now the sea's, not a
+  calm lake's.
 * Added **recorded body-in-water sounds** (`core/texture/WaterContact`): wading strides by body size,
   depth and pace, swim strokes, kicks under water, surfacing, entries (walk in, slip in, feet first,
   dive, flop), breath released under water (the bubbles reach the surface seconds later, where you hear

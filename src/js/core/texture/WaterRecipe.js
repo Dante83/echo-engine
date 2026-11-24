@@ -229,7 +229,12 @@ Echo.core.texture = Echo.core.texture || {};
       if(fl && num(fl.depth, 0) > 0){ out.rate = clamp(num(fl.rate, 4), WT.RATE_MIN, WT.RATE_MAX); out.depth = clamp(num(fl.depth, 0), 0, 1); }
       else { out.rate = 1; out.depth = 0; }
       out.cents = 0;
-      out.wobRate = clamp(law(layer.speed, drv, bundle.ref), 0.5, 2);
+      //`speedRef` (2026-11-24): the layer's own reference for its speed law, over the bundle's. A
+      //recorded bed's depth law is measured against ITS class's typical depth, so a trickle is not
+      //always "shallower than 30 cm" and sped up, nor a river always slowed.
+      var sref = bundle.ref;
+      if(layer.speedRef){ sref = {}; for(var rk in bundle.ref) sref[rk] = bundle.ref[rk]; for(rk in layer.speedRef) sref[rk] = layer.speedRef[rk]; }
+      out.wobRate = clamp(law(layer.speed, drv, sref), 0.5, 2);
       return out;
     }
     var ev = layer.events;

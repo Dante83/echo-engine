@@ -39,7 +39,7 @@ Echo.core.worklet.recipeBankModule = function(G){
   var CARRIER_SEC = 8, CARRIER_RMS = 0.25;
   var MOD_SR = 8000, MOD_SEC = 32, MOD_BASE_HZ = 8;
   var TAU_LAYER = 0.08, TAU_RATE = 0.25, TAU_SLOT = 0.02;
-  var HEADER = 10, PER_LAYER = 7;
+  var HEADER = 10, PER_LAYER = 8;   //per layer: amp, fc, q, modAmp, modRate, cents, wobRate, mix (BLEND)
   var COLOURS = { white: 0, pink: 1, brown: 2, blue: 3 };
   var TYPES = { lowpass: 0, highpass: 1, bandpass: 2, none: 3 };
 
@@ -225,6 +225,7 @@ Echo.core.worklet.recipeBankModule = function(G){
     var L = {
       clip: spec.clip || null, gA: null, gB: null, gCur: -1, gPhase: 0, rateC: 1,
       play: spec.play === 'loop' ? 'loop' : 'walk', lpos: -1, prev: null,
+      clip2: spec.clip2 || null, lpos2: -1, prev2: null, mixC: 0, tMixC: 0, c2buf: null,
       sig: specSig(spec),
       car: this.carrier(c), pos: Math.random() * this.sr * CARRIER_SEC,
       step: 0.97 + Math.random() * 0.06,
@@ -297,13 +298,14 @@ Echo.core.worklet.recipeBankModule = function(G){
     var out = [], groups = V.groups || (V.groups = {});
     for(var i = 0; i < specs.length; i++){
       var s = specs[i], have = V.layers[i];
-      if(have && have.sig === specSig(s)){ out.push(have); continue; }
+      if(have && have.sig === specSig(s)){ this._slot2(have, have, s.clip2 || null); out.push(have); continue; }
       var L = this._layer(s, have);
       if(have && have.clip && have.play === 'loop' && L.play === 'loop' && have.clip !== L.clip && have.lpos >= 0){
         //A VARIANT switch: the old loop fades out under the new one (see LOOP CLIPS), at its level.
         L.prev = { clip: have.clip, pos: have.lpos, t: 0 };
         L.amp = have.amp; L.tAmp = have.tAmp; L.rateC = have.rateC;
       }
+      if(have && have.play === 'loop' && L.play === 'loop'){ L.mixC = have.mixC; L.tMixC = have.tMixC; L.fresh = false; this._slot2(L, have, s.clip2 || null); }
       if(s.group && L.mod){
         if(groups[s.group] === undefined) groups[s.group] = Math.random() * MOD_SR * MOD_SEC;
         L.mpos = groups[s.group];
@@ -355,7 +357,8 @@ Echo.core.worklet.recipeBankModule = function(G){
           }
           L.tAmp = b[p]; L.tFc = b[p + 1]; L.tQ = b[p + 2]; L.tMAmp = b[p + 3];
           L.tRate = b[p + 4]; L.tCents = b[p + 5]; L.tWRate = b[p + 6];
-          if(L.clip){ L.tRateC = b[p + 6] > 0 ? b[p + 6] : 1; if(L.fresh) L.rateC = L.tRateC; }
+          if(L.clip){ L.tRateC = b[p + 6] > 0 ? b[p + 6] : 1; if(L.fresh) L.rateC = L.tRateC;
+                      L.tMixC = b[p + 7] > 0 ? (b[p + 7] < 1 ? b[p + 7] : 1) : 0; if(L.fresh) L.mixC = L.tMixC; }
           if(L.fresh){ L.fc = L.tFc; L.q = L.tQ; L.rate = L.tRate; L.cents = L.tCents; L.wRate = L.tWRate; L.fresh = false; }
         }
       }
@@ -536,6 +539,15 @@ Echo.core.worklet.recipeBankModule = function(G){
     live.length = keep;
   };
 
+  //BLEND's second slot: carry it over from `from` (the layer this one replaces, or itself), and when
+  //its clip changes, crossfade the old one out under the new one exactly as slot 0 does.
+  Bank.prototype._slot2 = function(L, from, want){
+    var had = from.clip2, pos = from.lpos2;
+    if(had === want){ L.clip2 = had; L.lpos2 = pos; L.prev2 = from.prev2; return; }
+    L.clip2 = want; L.lpos2 = -1;
+    L.prev2 = had && pos >= 0 ? { clip: had, pos: pos, t: 0 } : null;
+  };
+
   //=== LOOP CLIPS (WaterSounds, 2026-11-21) ===================================================
   //A `play: 'loop'` clip is a seamless loop (60 s, its end crossfaded into its start when it was
   //made) whose structure IS the sound: whole waves running up and draining back, simulation-timed.
@@ -545,23 +557,19 @@ Echo.core.worklet.recipeBankModule = function(G){
   //more wind, a faster stream) the old clip keeps playing under the new one and the two cross
   //over LOOP_XF_SEC, equal power (different recordings are uncorrelated).
   var LOOP_XF_SEC = 2.0;
-  Bank.prototype._loopBlock = function(L, C, n){
-    var out = L.cbuf && L.cbuf.length >= n ? L.cbuf : (L.cbuf = new Float32Array(Math.max(n, 128)));
-    var pcm = C.pcm, P = pcm.length, j;
-    L.rateC += ((L.tRateC || 1) - L.rateC) * 0.05;
-    var r = L.rateC > 0.5 ? (L.rateC < 2 ? L.rateC : 2) : 0.5;
-    if(L.lpos < 0) L.lpos = Math.random() * P;
-    var pos = L.lpos;
+  //Read `n` samples of a loop at rate r from *pos (wrapping) into out, with an optional old clip V
+  //crossfading out under it over LOOP_XF_SEC. Returns the new position.
+  Bank.prototype._readLoop = function(pcm, pos, r, n, out, V){
+    var P = pcm.length, j;
+    if(pos < 0) pos = Math.random() * P;
     for(j = 0; j < n; j++){
       var ip = pos | 0, fr = pos - ip, a = pcm[ip], b = pcm[ip + 1 < P ? ip + 1 : 0];
       out[j] = a + (b - a) * fr;
       pos += r; if(pos >= P) pos -= P;
     }
-    L.lpos = pos;
-    var V = L.prev;
     if(V){
       var Cp = this.clips && this.clips[V.clip], XF = LOOP_XF_SEC * this.sr;
-      if(!Cp || V.t >= XF){ L.prev = null; }
+      if(!Cp || V.t >= XF){ V.done = true; }
       else {
         var pp = Cp.pcm, Pp = pp.length, q = V.pos;
         for(j = 0; j < n; j++){
@@ -572,6 +580,32 @@ Echo.core.worklet.recipeBankModule = function(G){
         }
         V.pos = q; V.t += n;
       }
+    }
+    return pos;
+  };
+  Bank.prototype._loopBlock = function(L, C, n){
+    var out = L.cbuf && L.cbuf.length >= n ? L.cbuf : (L.cbuf = new Float32Array(Math.max(n, 128)));
+    L.rateC += ((L.tRateC || 1) - L.rateC) * 0.05;
+    var r = L.rateC > 0.5 ? (L.rateC < 2 ? L.rateC : 2) : 0.5;
+    L.lpos = this._readLoop(C.pcm, L.lpos, r, n, out, L.prev);
+    if(L.prev && L.prev.done) L.prev = null;
+    //BLEND: the second-nearest variant, equal power against the first (uncorrelated recordings).
+    var m0 = L.mixC;
+    L.mixC += (L.tMixC - L.mixC) * (this.kLayer || 0.05);
+    var C2 = L.clip2 && this.clips ? this.clips[L.clip2] : null;
+    if(!C2 || (m0 < 1e-4 && L.mixC < 1e-4)){
+      if(m0 > 1e-4 || L.mixC > 1e-4){
+        //slot 2 not loaded but weighted: keep slot 0 at full rather than dip
+      }
+      return out;
+    }
+    var o2 = L.c2buf && L.c2buf.length >= n ? L.c2buf : (L.c2buf = new Float32Array(Math.max(n, 128)));
+    L.lpos2 = this._readLoop(C2.pcm, L.lpos2, r, n, o2, L.prev2);
+    if(L.prev2 && L.prev2.done) L.prev2 = null;
+    var dm = (L.mixC - m0) / n, m = m0, H = Math.PI / 2;
+    for(var j = 0; j < n; j++){
+      m += dm;
+      out[j] = out[j] * Math.cos(m * H) + o2[j] * Math.sin(m * H);
     }
     return out;
   };

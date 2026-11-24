@@ -98,6 +98,7 @@ Put this on the `<a-scene>`.
 | `waterWade`        | Wading limbs as splash one-shots                                                | `false`            |
 | `waterSplashes`    | Splash one-shots (hands, kicks, floats)                                         | `false`            |
 | `waterLine`        | The camera's waterline plunge/surface sound                                     | `false`            |
+| `waterSea`         | The open sea: recorded ocean around you out over open water, away from beaches  | `true`             |
 | `waterContact`     | Recorded body-in-water sounds for whoever owns the body (the avatar)            | `true`             |
 | `waterContactCC0`  | Body-in-water recordings: use the all-CC0 alternatives (no attribution needed)  | `false`            |
 | `terrainOcclusion` | Hills between you and a source muffle it (Maekawa diffraction)                  | `true`             |
@@ -105,8 +106,9 @@ Put this on the `<a-scene>`.
 The wind and water layers are on by default and stay silent when the world has nothing to say.
 
 **Recorded water.** Rivers, falls, surf, lake shores and the sound under the surface lead with
-recorded, simulation-timed loops (`assets/water/`, WaterSounds), one per strength; each voice plays the
-one nearest its own drivers and crossfades when they move. A **body in water** — wading strides, swim
+recorded, simulation-timed loops (`assets/water/`, WaterSounds), 15 per kind of water; each voice blends
+the two nearest its own drivers (flow speed, wave height), and a river's depth bends its recording lower.
+Out over open water, away from any beach, a ring of the same ocean recordings plays the open sea. A **body in water** — wading strides, swim
 strokes, kicks under water, coming up, going in, breath let out under water, steps in mud — comes from a
 second recorded set (`assets/water/contact/`), played by whoever owns the body (a-loveable-avatar's
 `loveable-sounds` does this by itself) through `Echo.runtime.adapters._active.contact`. Both are fetched

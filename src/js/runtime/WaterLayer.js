@@ -38,6 +38,13 @@
 //             draining off coming up. Keyed on a-water's own flip counter, which has the
 //             hysteresis the visuals use, so the sound cannot machine-gun on a wave at the lens.
 //
+//  THE OPEN SEA (2026-11-24, back with recordings): out over the water with no beach in range,
+//             where there was nothing: every sea voice was a surf voice, and those exist only
+//             within a-land's shore scan (~420 m of a beach). A ring of world-locked voices
+//             around the ear plays the 'sea' recipe (the WaterSounds ocean recordings, blended)
+//             from a-water's sea state, each weighted by how much of its direction is open sea,
+//             at the PLANE-SOURCE law for your height over it (seaHeightGain). `sea: false` off.
+//
 //⚠ THE EAR IS THE CAMERA, not the character. echo-soundscape hands SceneAdapter the scene
 //camera, and a-water's submersion probe measures the same camera, so "under" means the same
 //thing to the eye and the ear. Hearing from Liam's head while the camera floats above him
@@ -89,6 +96,23 @@ Echo.runtime = Echo.runtime || {};
   //0.3 → a lee beach sits ~5 dB under the windward one, not silent.
   var LEE_EXPOSURE = 0.3;
 
+  //THE OPEN SEA. Four voices on a ring (decorrelated recordings all round you make a field diffuse
+  //instead of a speaker; four, not the prototype's six, under the page's voice cap that wind, rivers
+  //and surf share), world-locked so turning your head turns the sea. Each direction is probed for open
+  //sea at a few ranges every SEA_PROBE_S.
+  var SEA_VOICES = 4;
+  var SEA_RING_M = 25;
+  var SEA_PROBE_M = [20, 60, 150];
+  var SEA_PROBE_S = 0.5;
+  var SEA_OPEN_TAU_S = 1.5;
+  //Plane-source law: I ∝ ½·ln(1 + R²/h²) out to the radius R the sea effectively sounds from.
+  var SEA_PLANE_R_M = 400;
+  var SEA_H0_M = 1.5;
+  var SEA_MAX_DIST_M = 2000;
+  var WHITECAP_EXP = 3.41;
+  //Out at sea there is no shoaling: the recordings (waves on a shore) are picked at half the Hs.
+  var SEA_W_OF_HS = 0.5;
+
   //The waterline. a-water fades its visuals over a 1 m band; an EAR is smaller than an eye's
   //view of the world, and a 1 m audio fade sounds like slowly sinking into mud. ±BAND_M around
   //the drawn surface, then smoothed: fast going under (a wave over the lens is a short muffled
@@ -138,6 +162,10 @@ Echo.runtime = Echo.runtime || {};
     this._pending = [];         //impacts waiting for tickOneShots (they need the AudioContext)
     this._live = [];            //one-shots in the air: { entry, until }
     this._bed = null;           //the underwater bed voice
+    this.seaBed = opts.sea !== false;
+    this._sea = null;           //[{ entry, desc, dx, dz, open, target }] once the sea is heard
+    this._seaProbeAt = -Infinity;
+    this._camOverWater = false;
     this._n = 0;
   }
 
@@ -253,6 +281,9 @@ Echo.runtime = Echo.runtime || {};
     sea.Tp = num(st.Tp, CALM_TP_S);
     var dx = num(st.dirX, 1), dz = num(st.dirZ, 0), l = Math.sqrt(dx * dx + dz * dz);
     sea.dirX = l > 1e-6 ? dx / l : 1; sea.dirZ = l > 1e-6 ? dz / l : 0;
+    var wx = num(st.windX, 0), wz = num(st.windZ, 0);
+    sea.U = Math.sqrt(wx * wx + wz * wz);
+    sea.level = num(st.seaLevel, 0);
     return this;
   };
 
@@ -342,7 +373,97 @@ Echo.runtime = Echo.runtime || {};
         drv.Sn = this._crests(rec, drv.S, fdt);
       }
     }
+    this._tickSea(fdt);
     return this;
+  };
+
+  //--- the open sea --------------------------------------------------------------------------
+
+  //Level of a sea of uncorrelated sources heard from h m above it, against an ear at SEA_H0_M:
+  //√(ln(1 + R²/h²) / ln(1 + R²/H0²)). Gentle (~6 dB from 2 m to 100 m up, where a point source
+  //loses 34): climbing trades loudness for MORE sea.
+  WaterLayer.seaHeightGain = function(h){
+    var H = h > SEA_H0_M ? h : SEA_H0_M, R2 = SEA_PLANE_R_M * SEA_PLANE_R_M;
+    return Math.sqrt(Math.log(1 + R2 / (H * H)) / Math.log(1 + R2 / (SEA_H0_M * SEA_H0_M)));
+  };
+  WaterLayer.whitecaps = function(U){
+    var e = 0.5 * Math.pow(Math.max(0, num(U, 0)) / 10, WHITECAP_EXP);
+    return e > 4 ? 4 : e;
+  };
+
+  //How much of direction (dx, dz) from (x, z) is open sea, 0..1: the probes that land below sea
+  //level. Unknown ground (NaN) counts only when the camera itself is over water (far past a-land's
+  //world there are no heights at all; on land it is an unstreamed tile).
+  WaterLayer.prototype._openness = function(x, z, dx, dz){
+    var lvl = this.sea.level || 0, wet = 0;
+    if(!this.heightAt) return this._camOverWater ? 1 : 0;
+    for(var i = 0; i < SEA_PROBE_M.length; i++){
+      var h = this.heightAt(x + dx * SEA_PROBE_M[i], z + dz * SEA_PROBE_M[i]);
+      if(!(h === h)){ if(this._camOverWater) wet++; }
+      else if(h < lvl - 0.2) wet++;
+    }
+    return wet / SEA_PROBE_M.length;
+  };
+
+  //How open the sea is around the ear right now, 0..1 (the ring's mean): the underwater bed reads it.
+  WaterLayer.prototype.seaOpen = function(){
+    if(!this._sea) return 0;
+    var s = 0; for(var i = 0; i < this._sea.length; i++) s += this._sea[i].open;
+    return s / this._sea.length;
+  };
+
+  WaterLayer.prototype._tickSea = function(dt){
+    var R = WRm(), ad = this.adapter;
+    //Only once a-water has said there IS a sea: with no ocean on the page there is nothing to hear.
+    var on = this.seaBed && R && ad && this.sea.valid && ad.listenerPos;
+    if(!on){ if(this._sea) this._dropSea(); return; }
+    var lp = ad.listenerPos, i, v;
+    if(!this._sea){
+      this._sea = [];
+      var recipe = R.recipeFor('sea');
+      for(i = 0; i < SEA_VOICES; i++){
+        var a = (i + 0.5) * 2 * Math.PI / SEA_VOICES;
+        var desc = { kind: 'recipe', model: 'WaterRecipe', cls: 'sea', recipe: recipe, drivers: { gain: 0 } };
+        var entry = { id: 'water:sea:' + i, kind: 'point', assetId: null, loop: true, volume: 1,
+                      refDistance: SEA_RING_M, maxDistance: SEA_MAX_DIST_M,
+                      position: { x: lp.x, y: this.sea.level || 0, z: lp.z }, textureDesc: desc };
+        this._sea.push({ entry: entry, desc: desc, dx: Math.sin(a), dz: Math.cos(a), open: 0, target: 0 });
+        ad.extraEmitters.push(entry);
+      }
+      this._seaProbeAt = -Infinity;
+    }
+    this._seaClock = (this._seaClock || 0) + dt;
+    if(this._seaClock - this._seaProbeAt >= SEA_PROBE_S){
+      this._seaProbeAt = this._seaClock;
+      for(i = 0; i < this._sea.length; i++){ v = this._sea[i]; v.target = this._openness(lp.x, lp.z, v.dx, v.dz); }
+    }
+    var lvl = this.sea.level || 0, ky = lvl + 0.5;
+    var h = lp.y - lvl, hg = WaterLayer.seaHeightGain(h);
+    var near = smooth01(1 - (h - 0.3) / 2.5);
+    var e = WaterLayer.whitecaps(this.sea.U), W = Math.max(0.02, this.sea.Hs) * SEA_W_OF_HS;
+    var T = this.sea.Tp > 0.5 ? this.sea.Tp : CALM_TP_S;
+    var ko = 1 - Math.exp(-dt / SEA_OPEN_TAU_S);
+    var dy = lp.y - ky, dist = Math.sqrt(SEA_RING_M * SEA_RING_M + dy * dy);
+    //The pipeline's inverse law gives ρ/dist for a voice dist away; the sea is a plane, not a
+    //point, so undo that and apply the plane law instead. Air absorption and line of sight still
+    //come from the real distance: higher is duller, and a cliff edge still shades the sea.
+    var comp = hg * dist / SEA_RING_M;
+    for(i = 0; i < this._sea.length; i++){
+      v = this._sea[i];
+      v.open += (v.target - v.open) * ko;
+      var P = v.entry.position;
+      P.x = lp.x + v.dx * SEA_RING_M; P.y = ky; P.z = lp.z + v.dz * SEA_RING_M;
+      var d = v.desc.drivers;
+      d.W = W; d.T = T; d.e = e; d.d = near; d.S = 1; d.A = 100;
+      //Power, not amplitude, splits between the voices and scales with how open each one is.
+      d.gain = this.gain * comp * Math.sqrt(v.open / SEA_VOICES);
+    }
+  };
+
+  WaterLayer.prototype._dropSea = function(){
+    if(!this._sea) return;
+    for(var i = 0; i < this._sea.length; i++) this._drop(this._sea[i].entry);
+    this._sea = null;
   };
 
   //--- the medium and the line -------------------------------------------------------------
@@ -353,6 +474,7 @@ Echo.runtime = Echo.runtime || {};
     dt = dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016;
     this._clock += dt;
     var target = 0;
+    this._camOverWater = !!(state && state.valid && !state.overDry);
     if(state && state.valid && !state.overDry){
       //submersion is eye height above the surface: +BAND → 0, −BAND → 1.
       target = smooth01((BAND_M - num(state.submersion, 1e6)) / (2 * BAND_M));
@@ -417,6 +539,13 @@ Echo.runtime = Echo.runtime || {};
       if(!BED_KIND[s.cls]) continue;
       var sc = num(d.gain, 0) / Math.max(3, num(s.dist, 30));
       if(sc > bs){ bs = sc; best = e; }
+    }
+    //Out at sea the ring is the loudest water there is: if the sea around you is open and no shore
+    //voice beats it, you are under the SEA (it used to fall to a calm lake, out in mid-ocean).
+    var open = this.seaOpen ? this.seaOpen() : 0;
+    if(open > 0.5 && this.sea.valid){
+      var seaSc = this.gain * open / 3;
+      if(!best || bs < seaSc){ drv.K = 2; drv.L = Math.max(0.03, this.sea.Hs * SEA_W_OF_HS); return drv; }
     }
     if(!best){ drv.K = 1; drv.L = 0.03; return drv; }
     var c = best.src.cls, bd = best.desc.drivers;
@@ -506,6 +635,7 @@ Echo.runtime = Echo.runtime || {};
     for(var k in this.entries) if(this.entries.hasOwnProperty(k)) this._drop(this.entries[k].entry);
     for(var i = 0; i < this._live.length; i++) this._drop(this._live[i].entry);
     if(this._bed) this._drop(this._bed.entry);
+    this._dropSea();
     this.entries = {}; this._live = []; this._bed = null; this._pending.length = 0;
     this.submerged = 0;
     if(this.adapter.setMedium) this.adapter.setMedium(null, 0);
@@ -533,6 +663,9 @@ Echo.runtime = Echo.runtime || {};
     if(live) for(k in this.entries) if(this.entries.hasOwnProperty(k) && !live[this.entries[k].entry.id]) starved.push(k);
     return { voices: out.length, submerged: +this.submerged.toFixed(3), bed: !!this._bed,
              sea: { from: this.sea.valid ? 'a-water' : 'calm default', Hs: +this.sea.Hs.toFixed(2), Tp: +this.sea.Tp.toFixed(1) },
+             openSea: this._sea ? { open: this._sea.map(function(v){ return +v.open.toFixed(2); }),
+                                    whitecaps: +WaterLayer.whitecaps(this.sea.U).toFixed(3),
+                                    gain: +(this._sea[0].desc.drivers.gain || 0).toFixed(3) } : null,
              starved: starved,
              splashesLive: this._live.length, sources: out };
   };

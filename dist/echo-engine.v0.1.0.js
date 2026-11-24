@@ -1424,7 +1424,7 @@ Echo.core.worklet.recipeBankModule = function(G){
   var CARRIER_SEC = 8, CARRIER_RMS = 0.25;
   var MOD_SR = 8000, MOD_SEC = 32, MOD_BASE_HZ = 8;
   var TAU_LAYER = 0.08, TAU_RATE = 0.25, TAU_SLOT = 0.02;
-  var HEADER = 10, PER_LAYER = 7;
+  var HEADER = 10, PER_LAYER = 8;   //per layer: amp, fc, q, modAmp, modRate, cents, wobRate, mix (BLEND)
   var COLOURS = { white: 0, pink: 1, brown: 2, blue: 3 };
   var TYPES = { lowpass: 0, highpass: 1, bandpass: 2, none: 3 };
 
@@ -1610,6 +1610,7 @@ Echo.core.worklet.recipeBankModule = function(G){
     var L = {
       clip: spec.clip || null, gA: null, gB: null, gCur: -1, gPhase: 0, rateC: 1,
       play: spec.play === 'loop' ? 'loop' : 'walk', lpos: -1, prev: null,
+      clip2: spec.clip2 || null, lpos2: -1, prev2: null, mixC: 0, tMixC: 0, c2buf: null,
       sig: specSig(spec),
       car: this.carrier(c), pos: Math.random() * this.sr * CARRIER_SEC,
       step: 0.97 + Math.random() * 0.06,
@@ -1682,13 +1683,14 @@ Echo.core.worklet.recipeBankModule = function(G){
     var out = [], groups = V.groups || (V.groups = {});
     for(var i = 0; i < specs.length; i++){
       var s = specs[i], have = V.layers[i];
-      if(have && have.sig === specSig(s)){ out.push(have); continue; }
+      if(have && have.sig === specSig(s)){ this._slot2(have, have, s.clip2 || null); out.push(have); continue; }
       var L = this._layer(s, have);
       if(have && have.clip && have.play === 'loop' && L.play === 'loop' && have.clip !== L.clip && have.lpos >= 0){
         //A VARIANT switch: the old loop fades out under the new one (see LOOP CLIPS), at its level.
         L.prev = { clip: have.clip, pos: have.lpos, t: 0 };
         L.amp = have.amp; L.tAmp = have.tAmp; L.rateC = have.rateC;
       }
+      if(have && have.play === 'loop' && L.play === 'loop'){ L.mixC = have.mixC; L.tMixC = have.tMixC; L.fresh = false; this._slot2(L, have, s.clip2 || null); }
       if(s.group && L.mod){
         if(groups[s.group] === undefined) groups[s.group] = Math.random() * MOD_SR * MOD_SEC;
         L.mpos = groups[s.group];
@@ -1740,7 +1742,8 @@ Echo.core.worklet.recipeBankModule = function(G){
           }
           L.tAmp = b[p]; L.tFc = b[p + 1]; L.tQ = b[p + 2]; L.tMAmp = b[p + 3];
           L.tRate = b[p + 4]; L.tCents = b[p + 5]; L.tWRate = b[p + 6];
-          if(L.clip){ L.tRateC = b[p + 6] > 0 ? b[p + 6] : 1; if(L.fresh) L.rateC = L.tRateC; }
+          if(L.clip){ L.tRateC = b[p + 6] > 0 ? b[p + 6] : 1; if(L.fresh) L.rateC = L.tRateC;
+                      L.tMixC = b[p + 7] > 0 ? (b[p + 7] < 1 ? b[p + 7] : 1) : 0; if(L.fresh) L.mixC = L.tMixC; }
           if(L.fresh){ L.fc = L.tFc; L.q = L.tQ; L.rate = L.tRate; L.cents = L.tCents; L.wRate = L.tWRate; L.fresh = false; }
         }
       }
@@ -1921,6 +1924,15 @@ Echo.core.worklet.recipeBankModule = function(G){
     live.length = keep;
   };
 
+  //BLEND's second slot: carry it over from `from` (the layer this one replaces, or itself), and when
+  //its clip changes, crossfade the old one out under the new one exactly as slot 0 does.
+  Bank.prototype._slot2 = function(L, from, want){
+    var had = from.clip2, pos = from.lpos2;
+    if(had === want){ L.clip2 = had; L.lpos2 = pos; L.prev2 = from.prev2; return; }
+    L.clip2 = want; L.lpos2 = -1;
+    L.prev2 = had && pos >= 0 ? { clip: had, pos: pos, t: 0 } : null;
+  };
+
   //=== LOOP CLIPS (WaterSounds, 2026-11-21) ===================================================
   //A `play: 'loop'` clip is a seamless loop (60 s, its end crossfaded into its start when it was
   //made) whose structure IS the sound: whole waves running up and draining back, simulation-timed.
@@ -1930,23 +1942,19 @@ Echo.core.worklet.recipeBankModule = function(G){
   //more wind, a faster stream) the old clip keeps playing under the new one and the two cross
   //over LOOP_XF_SEC, equal power (different recordings are uncorrelated).
   var LOOP_XF_SEC = 2.0;
-  Bank.prototype._loopBlock = function(L, C, n){
-    var out = L.cbuf && L.cbuf.length >= n ? L.cbuf : (L.cbuf = new Float32Array(Math.max(n, 128)));
-    var pcm = C.pcm, P = pcm.length, j;
-    L.rateC += ((L.tRateC || 1) - L.rateC) * 0.05;
-    var r = L.rateC > 0.5 ? (L.rateC < 2 ? L.rateC : 2) : 0.5;
-    if(L.lpos < 0) L.lpos = Math.random() * P;
-    var pos = L.lpos;
+  //Read `n` samples of a loop at rate r from *pos (wrapping) into out, with an optional old clip V
+  //crossfading out under it over LOOP_XF_SEC. Returns the new position.
+  Bank.prototype._readLoop = function(pcm, pos, r, n, out, V){
+    var P = pcm.length, j;
+    if(pos < 0) pos = Math.random() * P;
     for(j = 0; j < n; j++){
       var ip = pos | 0, fr = pos - ip, a = pcm[ip], b = pcm[ip + 1 < P ? ip + 1 : 0];
       out[j] = a + (b - a) * fr;
       pos += r; if(pos >= P) pos -= P;
     }
-    L.lpos = pos;
-    var V = L.prev;
     if(V){
       var Cp = this.clips && this.clips[V.clip], XF = LOOP_XF_SEC * this.sr;
-      if(!Cp || V.t >= XF){ L.prev = null; }
+      if(!Cp || V.t >= XF){ V.done = true; }
       else {
         var pp = Cp.pcm, Pp = pp.length, q = V.pos;
         for(j = 0; j < n; j++){
@@ -1957,6 +1965,32 @@ Echo.core.worklet.recipeBankModule = function(G){
         }
         V.pos = q; V.t += n;
       }
+    }
+    return pos;
+  };
+  Bank.prototype._loopBlock = function(L, C, n){
+    var out = L.cbuf && L.cbuf.length >= n ? L.cbuf : (L.cbuf = new Float32Array(Math.max(n, 128)));
+    L.rateC += ((L.tRateC || 1) - L.rateC) * 0.05;
+    var r = L.rateC > 0.5 ? (L.rateC < 2 ? L.rateC : 2) : 0.5;
+    L.lpos = this._readLoop(C.pcm, L.lpos, r, n, out, L.prev);
+    if(L.prev && L.prev.done) L.prev = null;
+    //BLEND: the second-nearest variant, equal power against the first (uncorrelated recordings).
+    var m0 = L.mixC;
+    L.mixC += (L.tMixC - L.mixC) * (this.kLayer || 0.05);
+    var C2 = L.clip2 && this.clips ? this.clips[L.clip2] : null;
+    if(!C2 || (m0 < 1e-4 && L.mixC < 1e-4)){
+      if(m0 > 1e-4 || L.mixC > 1e-4){
+        //slot 2 not loaded but weighted: keep slot 0 at full rather than dip
+      }
+      return out;
+    }
+    var o2 = L.c2buf && L.c2buf.length >= n ? L.c2buf : (L.c2buf = new Float32Array(Math.max(n, 128)));
+    L.lpos2 = this._readLoop(C2.pcm, L.lpos2, r, n, o2, L.prev2);
+    if(L.prev2 && L.prev2.done) L.prev2 = null;
+    var dm = (L.mixC - m0) / n, m = m0, H = Math.PI / 2;
+    for(var j = 0; j < n; j++){
+      m += dm;
+      out[j] = out[j] * Math.cos(m * H) + o2[j] * Math.sin(m * H);
     }
     return out;
   };
@@ -2129,10 +2163,11 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
   //`clipName`: the clip this layer plays now — L.clip, or for a VARIANT layer (L.clips) the one the
   //bank picked for this voice's drivers (see VARIANTS below).
-  function signatureOf(L, clipName){
+  //`clip2`: a VARIANT layer's second slot (BLEND below), mixed in the worklet by the packet's mix weight.
+  function signatureOf(L, clipName, clip2){
     var f = L.flutter, w = L.wobble, E = L.events;
     if(L.clip || L.clips){
-      return { kind: 'noise', clip: String(clipName || L.clip || ''), play: L.play === 'loop' ? 'loop' : undefined,
+      return { kind: 'noise', clip: String(clipName || L.clip || ''), clip2: clip2 || undefined, play: L.play === 'loop' ? 'loop' : undefined,
                colour: 'white', filter: L.filter || 'none',
                sharp: f && +f.depth > 0 ? Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10) : -1, wob: false,
                group: f && +f.depth > 0 && f.group ? String(f.group) : undefined };
@@ -2151,7 +2186,9 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       filter: L.filter || 'bandpass'
     };
   }
-  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + (s.play === 'loop' ? '@loop' : '') + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
+  //clip2 is in the KEY (so a change is sent) but not in the worklet's specSig (so the layer is kept
+  //and only its second slot crossfades).
+  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + (s.play === 'loop' ? '@loop' : '') + (s.clip2 ? '+' + s.clip2 : '') + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
 
   //opts: { voices, direct, buses, moduleUrl (else a Blob URL of the module), destinationBuses }
   function RecipeBank(ctx, buses, opts){
@@ -2344,29 +2381,57 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return d;
   }
   RecipeBank.variantDist = variantDist;
-  //The clip a record's layer `li` plays now (and kick off loading the one it should play).
+  //BLEND (2026-11-24, Dante: "15 sounds … that blended between different velocities and depths").
+  //A voice plays its TWO nearest variants at once, equal power (they are uncorrelated recordings):
+  //slot 1's amplitude is sin(m·π/2), slot 0's cos(m·π/2), and the second-nearest's share grows from
+  //0 at a recording to ½ halfway to the next, so the drivers sweep smoothly through the set instead
+  //of stepping. SLOTS ARE BY IDENTITY: a clip still in the pair keeps its slot, so the pair only
+  //changes on the side whose clip is near zero weight (and that slot still crossfades in the
+  //worklet). A layer with `blend: false` plays the nearest alone, with VARIANT_HYST as before.
+  //Returns { a: slot 0, b: slot 1 | null, m: slot 1's mix 0..1 }; kicks off loading.
   RecipeBank.prototype._variant = function(r, L, li){
-    var V = L.clips, drv = r.desc.drivers || {}, sel = L.select || {}, i, best = -1, bd = Infinity;
+    var V = L.clips, drv = r.desc.drivers || {}, sel = L.select || {}, i;
     if(!V || !V.length) return null;
-    var cur = (r.vars || (r.vars = {}))[li];
-    var cd = Infinity;
-    for(i = 0; i < V.length; i++){
-      var d = variantDist(V[i].at || {}, drv, sel);
-      if(d < bd){ bd = d; best = i; }
-      if(V[i].name === cur) cd = d;
+    var vars = r.vars || (r.vars = {}), prev = vars[li] || null;
+    var ds = [];
+    for(i = 0; i < V.length; i++) ds.push({ n: V[i].name, d: variantDist(V[i].at || {}, drv, sel) });
+    ds.sort(function(x, y){ return x.d - y.d; });
+    var A = ds[0], B = L.blend === false ? null : ds[1] || null, wB = 0;
+    if(B){ var sum = A.d + B.d; wB = sum > 1e-9 ? A.d / sum : 0; }
+    var out;
+    if(!B){
+      var want = A.n, cur = prev && prev.a;
+      if(cur && cur !== want){
+        var cd = Infinity; for(i = 0; i < ds.length; i++) if(ds[i].n === cur) cd = ds[i].d;
+        if(cd - A.d < VARIANT_HYST) want = cur;                              //hysteresis
+      }
+      out = { a: want, b: null, m: 0 };
+    } else if(prev && (prev.a === A.n || prev.a === B.n)){
+      out = prev.a === A.n ? { a: A.n, b: B.n, m: wB } : { a: B.n, b: A.n, m: 1 - wB };
+    } else if(prev && (prev.b === A.n || prev.b === B.n)){
+      out = prev.b === B.n ? { a: A.n, b: B.n, m: wB } : { a: B.n, b: A.n, m: 1 - wB };
+    } else out = { a: A.n, b: B.n, m: wB };
+    //Loading: play what is ready. Slot 1 not ready: slot 0 alone. Slot 0 not ready: slot 1 alone if it
+    //is, else the previous pair while it loads (the worklet crossfades when it arrives).
+    var ra = this._ensureClip(out.a) === 'ready', rb = out.b ? this._ensureClip(out.b) === 'ready' : false;
+    if(!rb){ out.m = 0; if(prev && prev.b && out.b !== prev.b) out.b = prev.b; }
+    if(!ra){
+      if(rb) out.m = 1;
+      else if(prev && this._ensureClip(prev.a) === 'ready') out = { a: prev.a, b: prev.b, m: prev.b && this._ensureClip(prev.b) === 'ready' ? prev.m : 0 };
     }
-    var want = V[best].name;
-    if(cur && cur !== want && cd - bd < VARIANT_HYST) want = cur;          //hysteresis
-    var st = this._ensureClip(want);
-    if(st !== 'ready' && cur && this._ensureClip(cur) === 'ready') want = cur;   //wait for it to load
-    r.vars[li] = want;
-    (this._clipUse || (this._clipUse = {}))[want] = this.ctx.currentTime;
-    return want;
+    vars[li] = out;
+    var U = this._clipUse || (this._clipUse = {}), now = this.ctx.currentTime;
+    U[out.a] = now; if(out.b) U[out.b] = now;
+    return out;
   };
-  //The clip names a record's layers play now (null for non-clip layers).
+  //The clip names a record's layers play now (null for non-clip layers), and each layer's slot 1.
   RecipeBank.prototype._clipNames = function(r){
-    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [];
-    for(var i = 0; i < L.length; i++) out.push(L[i].clips ? this._variant(r, L[i], i) : (L[i].clip || null));
+    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], two = [], mix = [];
+    for(var i = 0; i < L.length; i++){
+      if(L[i].clips){ var v = this._variant(r, L[i], i); out.push(v ? v.a : null); two.push(v ? v.b : null); mix.push(v ? v.m : 0); }
+      else { out.push(L[i].clip || null); two.push(null); mix.push(0); }
+    }
+    r._names2 = two; r._mix = mix;
     return out;
   };
   //Drop decoded loop clips nobody has played for a while, beyond MAX_LOOP_CLIPS.
@@ -2439,7 +2504,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   RecipeBank.prototype._layerSpecs = function(r){
     var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], key = '', names = this._clipNames(r);
     r._names = names;
-    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i], names[i]); out.push(s); key += sigKey(s) + ';'; }
+    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i], names[i], r._names2 && r._names2[i]); out.push(s); key += sigKey(s) + ';'; }
     return { specs: out, key: key };
   };
 
@@ -2479,7 +2544,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     for(id in this.records) this.records[id].seen = true;
 
     //Pack. Header per voice, then per layer.
-    var H = 10, P = 7, total = 1, rendered = [];
+    var H = 10, P = 8, total = 1, rendered = [];
     for(i = 0; i < recs.length && i < this.maxVoices; i++){
       r = recs[i];
       if(!r.rendered) continue;
@@ -2516,6 +2581,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
         buf[p] = num(t.amp, 0); buf[p + 1] = num(t.fc, 1000); buf[p + 2] = num(t.q, 0.7);
         buf[p + 3] = num(t.amp, 0) * num(t.depth, 0); buf[p + 4] = num(t.rate, 1);
         buf[p + 5] = num(t.cents, 0); buf[p + 6] = num(t.wobRate, 0.3);
+        buf[p + 7] = r._mix ? num(r._mix[l], 0) : 0;                     //BLEND: slot 1's share
       }
       o += H + L.length * P;
     }
@@ -5951,7 +6017,12 @@ Echo.core.texture = Echo.core.texture || {};
       if(fl && num(fl.depth, 0) > 0){ out.rate = clamp(num(fl.rate, 4), WT.RATE_MIN, WT.RATE_MAX); out.depth = clamp(num(fl.depth, 0), 0, 1); }
       else { out.rate = 1; out.depth = 0; }
       out.cents = 0;
-      out.wobRate = clamp(law(layer.speed, drv, bundle.ref), 0.5, 2);
+      //`speedRef` (2026-11-24): the layer's own reference for its speed law, over the bundle's. A
+      //recorded bed's depth law is measured against ITS class's typical depth, so a trickle is not
+      //always "shallower than 30 cm" and sped up, nor a river always slowed.
+      var sref = bundle.ref;
+      if(layer.speedRef){ sref = {}; for(var rk in bundle.ref) sref[rk] = bundle.ref[rk]; for(rk in layer.speedRef) sref[rk] = layer.speedRef[rk]; }
+      out.wobRate = clamp(law(layer.speed, drv, sref), 0.5, 2);
       return out;
     }
     var ev = layer.events;
@@ -6077,6 +6148,12 @@ if(typeof module !== 'undefined' && module.exports){ module.exports = Echo.core.
 Echo.core = Echo.core || {};
 Echo.core.texture = Echo.core.texture || {};
 
+//DEPTH (2026-11-24). The recordings are tagged by SPEED only; depth already picks the class (a-land's
+//water-voices: trickle < 5 cm, creek < 50 cm, river deeper, rapids where deep water breaks). Within a
+//class, depth bends the recording: deeper plays it slower and lower, (d / class depth)^−0.1, the way a
+//bigger body of the same flow sounds (a 3 m river ≈ 0.89×, a 6 cm creek ≈ 1.13×). Each bed carries its
+//class's typical depth as `speedRef`. And every bed BLENDS its two nearest recordings (RecipeBank).
+
 //<WATERSOUNDS-CLIPS> generated by WaterSounds/export_echo.py — do not edit by hand.
 //Per recipe: the recorded variants a voice picks from by its drivers (RecipeBank VARIANTS).
 Echo.core.texture.WS_CLIPS = {"lap":[{"name":"ws_lake_01","at":{"W":0.0144}},
@@ -6141,7 +6218,7 @@ Echo.core.texture.WATER_RECIPES = {
     surf: 'surf', shore: 'surf', beach: 'surf', lap: 'lap', lake: 'lap',
     trickle: 'trickle', sheet: 'trickle', creek: 'creek', stream: 'creek', river: 'river',
     rapids: 'rapids', whitewater: 'rapids', fall: 'fall', waterfall: 'fall',
-    underwater: 'underwater', default: 'creek'
+    underwater: 'underwater', sea: 'sea', ocean: 'sea', default: 'creek'
   },
   recipes: {
 
@@ -6153,7 +6230,7 @@ Echo.core.texture.WATER_RECIPES = {
       //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
       //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
       //play only while it loads (fallbackOnly).
-      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.trickle, select: { v: 1 }, play: 'loop', filter: 'none', level: -31.6, amp: { A: 0.5, d: 0.5, v: 1 } },
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.trickle, select: { v: 1 }, play: 'loop', speed: { d: -0.1 }, speedRef: { d: 0.03 }, filter: 'none', level: -31.6, amp: { A: 0.5, d: 0.5, v: 1 } },
       { fallbackOnly: true, id: 'flow',   noise: 'pink',  filter: 'bandpass', fc: 1200, q: 0.8, level: -24,
         amp: { A: 0.5, d: 0.5, v: 1 }, pitch: { d: -0.15, v: 0.15 },
         flutter: { rate: 0.8, depth: 0.3, sharp: 0 } },
@@ -6172,7 +6249,7 @@ Echo.core.texture.WATER_RECIPES = {
       //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
       //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
       //play only while it loads (fallbackOnly).
-      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.creek, select: { v: 1 }, play: 'loop', filter: 'none', level: -21.9, amp: { A: 0.5, d: 0.5, v: 1.2 } },
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.creek, select: { v: 1 }, play: 'loop', speed: { d: -0.1 }, speedRef: { d: 0.2 }, filter: 'none', level: -21.9, amp: { A: 0.5, d: 0.5, v: 1.2 } },
       { fallbackOnly: true, id: 'body', noise: 'brown', filter: 'lowpass', fc: 200, q: 0.7, level: -35,
         amp: { A: 0.5, d: 1.5, v: 0.5 }, pitch: { d: -0.2 }, onset: { on: 'd', at: 0.25, width: 0.3 } },
       { fallbackOnly: true, id: 'gurgle', noise: 'pink', filter: 'bandpass', fc: 300, q: 1, level: -42.4,
@@ -6197,7 +6274,7 @@ Echo.core.texture.WATER_RECIPES = {
       //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
       //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
       //play only while it loads (fallbackOnly).
-      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.river, select: { v: 1 }, play: 'loop', filter: 'none', level: -20.7, amp: { A: 0.5, d: 0.8, v: 0.8 } },
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.river, select: { v: 1 }, play: 'loop', speed: { d: -0.1 }, speedRef: { d: 0.9 }, filter: 'none', level: -20.7, amp: { A: 0.5, d: 0.8, v: 0.8 } },
       { fallbackOnly: true, id: 'body', noise: 'brown', filter: 'lowpass', fc: 160, q: 0.7, level: -55.4,
         amp: { A: 0.5, d: 1, v: 0.5 }, pitch: { d: -0.2 } },
       { fallbackOnly: true, id: 'low', noise: 'pink', filter: 'bandpass', fc: 220, q: 1.4, level: -27.4,
@@ -6221,7 +6298,7 @@ Echo.core.texture.WATER_RECIPES = {
       //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
       //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
       //play only while it loads (fallbackOnly).
-      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.rapids, select: { v: 1 }, play: 'loop', filter: 'none', level: -19.7, amp: { A: 0.5, d: 0.7, v: 1.2 } },
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.rapids, select: { v: 1 }, play: 'loop', speed: { d: -0.1 }, speedRef: { d: 0.5 }, filter: 'none', level: -19.7, amp: { A: 0.5, d: 0.7, v: 1.2 } },
       { fallbackOnly: true, id: 'churn', noise: 'brown', filter: 'lowpass', fc: 110, q: 0.7, level: -53.2,
         amp: { A: 0.5, d: 1.25, v: 0.75 }, pitch: { d: -0.2 }, onset: { on: 'd', at: 0.4, width: 0.4 }, flutter: { rate: 1.5, depth: 0.4, sharp: 0.2 } },
       { fallbackOnly: true, id: 'low', noise: 'pink', filter: 'bandpass', fc: 220, q: 1.4, level: -20.6,
@@ -6322,6 +6399,31 @@ Echo.core.texture.WATER_RECIPES = {
     //loudness of the recipe it replaced, so the world calibration holds. Every layer was kept within 18 dB
     //of the recording in its own band, so each driver law stays alive. Re-fit after new recordings:
     //bands.py → fit-water.js → write-recipes.js.
+    //THE OPEN SEA (2026-11-24, back): out over the water with no beach in range. WaterLayer plays it on
+    //a ring of world-locked voices around the ear (see its THE OPEN SEA), at the plane-source law for
+    //your height over the sea. It leads with the SAME 15 WaterSounds ocean recordings surf does, picked
+    //and blended by W, which WaterLayer sets to half a-water's Hs (no shoaling out there: the sea is
+    //gentler than the beach the same waves break on). ⚠ Those recordings are waves on a shore; whether
+    //they read as open water is for the ear. The 2026-11-11 seeds are the fallback only (while the
+    //recordings load, or on the node-graph path), as they are everywhere else now. Drivers: W, T as
+    //surf; e whitecap coverage ½·(U/10)^3.41 (Monahan & O'Muircheartaigh 1980); d nearness of the ear
+    //to the surface (1 swimming, 0 above ~3 m).
+    sea: { id: 'sea', name: 'Open sea', gain: -6, layers: [
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.surf, select: { W: 1 }, play: 'loop', filter: 'none', level: -12.8, amp: { W: 0.8 } },
+      { fallbackOnly: true, id: 'heave', noise: 'brown', filter: 'lowpass', fc: 140, q: 0.7, level: -24,
+        amp: { W: 0.8 }, pitch: { W: -0.15 },
+        flutter: { rate: 0.125, rateOn: 'T', rateExp: -1, depth: 0.6, sharp: 0.1 } },
+      { fallbackOnly: true, id: 'wash', noise: 'pink', filter: 'bandpass', fc: 420, q: 0.6, level: -22,
+        amp: { W: 0.7 },
+        flutter: { rate: 0.125, rateOn: 'T', rateExp: -1, depth: 0.5, sharp: 0 } },
+      { fallbackOnly: true, id: 'whitecaps', noise: 'pink', filter: 'bandpass', fc: 1400, q: 0.5, level: -22,
+        amp: { e: 0.5, W: 0.3 }, onset: { on: 'e', at: 0.06, width: 0.08 },
+        flutter: { rate: 0.25, depth: 0.5, sharp: 0.1 } },
+      { fallbackOnly: true, id: 'hiss', noise: 'pink', filter: 'highpass', fc: 3500, q: 0.5, level: -32,
+        amp: { e: 0.5 }, onset: { on: 'e', at: 0.06, width: 0.08 },
+        flutter: { rate: 0.2, depth: 0.3, sharp: 0 } }
+    ]},
+
     underwater: { id: 'underwater', name: 'Under the surface', gain: 0, layers: [
       //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
       //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
@@ -8836,6 +8938,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //for now: they came out as "odd blurping noises" (Dante, 2026-10-05).
       waterSplashes: { type: 'boolean', default: false },
       waterLine: { type: 'boolean', default: false },
+      //THE OPEN SEA: a ring of recorded ocean around the ear out over open water, wherever no beach
+      //is in range (which was silence). From a-water's sea state; silent with no ocean on the page.
+      waterSea: { type: 'boolean', default: true },
       //Body-in-water recordings (WaterContact) whose `above` stem has a CC BY sample in it have an
       //all-CC0 alternative; true picks those (no attribution needed, a little less splash).
       waterContactCC0: { type: 'boolean', default: false },
@@ -8872,7 +8977,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //  echo.all()            everything back
       //Ids: 'wind:…' (wind layer; 'wind:ear:*' at your ears, 'wind:creak:*' tree creaks),
       //'water:w:<class>:…' (rivers: trickle/creek/river/rapids), 'water:fall:*', 'water:s:*'
-      //(surf), 'water:l:*' (lake laps), 'water:underwater'.
+      //(surf), 'water:l:*' (lake laps), 'water:underwater', 'water:sea:*' (the open sea ring).
       var self = this;
       window.echo = {
         who: function(n){ var w = self.adapter.who(n || 25); console.table(w); return w; },
@@ -8890,7 +8995,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       this.water = (this.data.water && Echo.runtime.WaterLayer)
         ? new Echo.runtime.WaterLayer({ adapter: this.adapter, gain: this.data.waterGain,
                                         splashGain: this.data.splashGain, wade: this.data.waterWade,
-                                        splashes: this.data.waterSplashes, line: this.data.waterLine })
+                                        splashes: this.data.waterSplashes, line: this.data.waterLine,
+                                        sea: this.data.waterSea })
         : null;
       //A BODY IN WATER (core/texture/WaterContact): the recorded strides, strokes, kicks, entries,
       //breath releases and mud steps a body's owner asks for (a-loveable-avatar's loveable-sounds).
@@ -10840,6 +10946,13 @@ if(typeof module !== 'undefined' && module.exports){ module.exports = Echo.runti
 //             draining off coming up. Keyed on a-water's own flip counter, which has the
 //             hysteresis the visuals use, so the sound cannot machine-gun on a wave at the lens.
 //
+//  THE OPEN SEA (2026-11-24, back with recordings): out over the water with no beach in range,
+//             where there was nothing: every sea voice was a surf voice, and those exist only
+//             within a-land's shore scan (~420 m of a beach). A ring of world-locked voices
+//             around the ear plays the 'sea' recipe (the WaterSounds ocean recordings, blended)
+//             from a-water's sea state, each weighted by how much of its direction is open sea,
+//             at the PLANE-SOURCE law for your height over it (seaHeightGain). `sea: false` off.
+//
 //⚠ THE EAR IS THE CAMERA, not the character. echo-soundscape hands SceneAdapter the scene
 //camera, and a-water's submersion probe measures the same camera, so "under" means the same
 //thing to the eye and the ear. Hearing from Liam's head while the camera floats above him
@@ -10891,6 +11004,23 @@ Echo.runtime = Echo.runtime || {};
   //0.3 → a lee beach sits ~5 dB under the windward one, not silent.
   var LEE_EXPOSURE = 0.3;
 
+  //THE OPEN SEA. Four voices on a ring (decorrelated recordings all round you make a field diffuse
+  //instead of a speaker; four, not the prototype's six, under the page's voice cap that wind, rivers
+  //and surf share), world-locked so turning your head turns the sea. Each direction is probed for open
+  //sea at a few ranges every SEA_PROBE_S.
+  var SEA_VOICES = 4;
+  var SEA_RING_M = 25;
+  var SEA_PROBE_M = [20, 60, 150];
+  var SEA_PROBE_S = 0.5;
+  var SEA_OPEN_TAU_S = 1.5;
+  //Plane-source law: I ∝ ½·ln(1 + R²/h²) out to the radius R the sea effectively sounds from.
+  var SEA_PLANE_R_M = 400;
+  var SEA_H0_M = 1.5;
+  var SEA_MAX_DIST_M = 2000;
+  var WHITECAP_EXP = 3.41;
+  //Out at sea there is no shoaling: the recordings (waves on a shore) are picked at half the Hs.
+  var SEA_W_OF_HS = 0.5;
+
   //The waterline. a-water fades its visuals over a 1 m band; an EAR is smaller than an eye's
   //view of the world, and a 1 m audio fade sounds like slowly sinking into mud. ±BAND_M around
   //the drawn surface, then smoothed: fast going under (a wave over the lens is a short muffled
@@ -10940,6 +11070,10 @@ Echo.runtime = Echo.runtime || {};
     this._pending = [];         //impacts waiting for tickOneShots (they need the AudioContext)
     this._live = [];            //one-shots in the air: { entry, until }
     this._bed = null;           //the underwater bed voice
+    this.seaBed = opts.sea !== false;
+    this._sea = null;           //[{ entry, desc, dx, dz, open, target }] once the sea is heard
+    this._seaProbeAt = -Infinity;
+    this._camOverWater = false;
     this._n = 0;
   }
 
@@ -11055,6 +11189,9 @@ Echo.runtime = Echo.runtime || {};
     sea.Tp = num(st.Tp, CALM_TP_S);
     var dx = num(st.dirX, 1), dz = num(st.dirZ, 0), l = Math.sqrt(dx * dx + dz * dz);
     sea.dirX = l > 1e-6 ? dx / l : 1; sea.dirZ = l > 1e-6 ? dz / l : 0;
+    var wx = num(st.windX, 0), wz = num(st.windZ, 0);
+    sea.U = Math.sqrt(wx * wx + wz * wz);
+    sea.level = num(st.seaLevel, 0);
     return this;
   };
 
@@ -11144,7 +11281,97 @@ Echo.runtime = Echo.runtime || {};
         drv.Sn = this._crests(rec, drv.S, fdt);
       }
     }
+    this._tickSea(fdt);
     return this;
+  };
+
+  //--- the open sea --------------------------------------------------------------------------
+
+  //Level of a sea of uncorrelated sources heard from h m above it, against an ear at SEA_H0_M:
+  //√(ln(1 + R²/h²) / ln(1 + R²/H0²)). Gentle (~6 dB from 2 m to 100 m up, where a point source
+  //loses 34): climbing trades loudness for MORE sea.
+  WaterLayer.seaHeightGain = function(h){
+    var H = h > SEA_H0_M ? h : SEA_H0_M, R2 = SEA_PLANE_R_M * SEA_PLANE_R_M;
+    return Math.sqrt(Math.log(1 + R2 / (H * H)) / Math.log(1 + R2 / (SEA_H0_M * SEA_H0_M)));
+  };
+  WaterLayer.whitecaps = function(U){
+    var e = 0.5 * Math.pow(Math.max(0, num(U, 0)) / 10, WHITECAP_EXP);
+    return e > 4 ? 4 : e;
+  };
+
+  //How much of direction (dx, dz) from (x, z) is open sea, 0..1: the probes that land below sea
+  //level. Unknown ground (NaN) counts only when the camera itself is over water (far past a-land's
+  //world there are no heights at all; on land it is an unstreamed tile).
+  WaterLayer.prototype._openness = function(x, z, dx, dz){
+    var lvl = this.sea.level || 0, wet = 0;
+    if(!this.heightAt) return this._camOverWater ? 1 : 0;
+    for(var i = 0; i < SEA_PROBE_M.length; i++){
+      var h = this.heightAt(x + dx * SEA_PROBE_M[i], z + dz * SEA_PROBE_M[i]);
+      if(!(h === h)){ if(this._camOverWater) wet++; }
+      else if(h < lvl - 0.2) wet++;
+    }
+    return wet / SEA_PROBE_M.length;
+  };
+
+  //How open the sea is around the ear right now, 0..1 (the ring's mean): the underwater bed reads it.
+  WaterLayer.prototype.seaOpen = function(){
+    if(!this._sea) return 0;
+    var s = 0; for(var i = 0; i < this._sea.length; i++) s += this._sea[i].open;
+    return s / this._sea.length;
+  };
+
+  WaterLayer.prototype._tickSea = function(dt){
+    var R = WRm(), ad = this.adapter;
+    //Only once a-water has said there IS a sea: with no ocean on the page there is nothing to hear.
+    var on = this.seaBed && R && ad && this.sea.valid && ad.listenerPos;
+    if(!on){ if(this._sea) this._dropSea(); return; }
+    var lp = ad.listenerPos, i, v;
+    if(!this._sea){
+      this._sea = [];
+      var recipe = R.recipeFor('sea');
+      for(i = 0; i < SEA_VOICES; i++){
+        var a = (i + 0.5) * 2 * Math.PI / SEA_VOICES;
+        var desc = { kind: 'recipe', model: 'WaterRecipe', cls: 'sea', recipe: recipe, drivers: { gain: 0 } };
+        var entry = { id: 'water:sea:' + i, kind: 'point', assetId: null, loop: true, volume: 1,
+                      refDistance: SEA_RING_M, maxDistance: SEA_MAX_DIST_M,
+                      position: { x: lp.x, y: this.sea.level || 0, z: lp.z }, textureDesc: desc };
+        this._sea.push({ entry: entry, desc: desc, dx: Math.sin(a), dz: Math.cos(a), open: 0, target: 0 });
+        ad.extraEmitters.push(entry);
+      }
+      this._seaProbeAt = -Infinity;
+    }
+    this._seaClock = (this._seaClock || 0) + dt;
+    if(this._seaClock - this._seaProbeAt >= SEA_PROBE_S){
+      this._seaProbeAt = this._seaClock;
+      for(i = 0; i < this._sea.length; i++){ v = this._sea[i]; v.target = this._openness(lp.x, lp.z, v.dx, v.dz); }
+    }
+    var lvl = this.sea.level || 0, ky = lvl + 0.5;
+    var h = lp.y - lvl, hg = WaterLayer.seaHeightGain(h);
+    var near = smooth01(1 - (h - 0.3) / 2.5);
+    var e = WaterLayer.whitecaps(this.sea.U), W = Math.max(0.02, this.sea.Hs) * SEA_W_OF_HS;
+    var T = this.sea.Tp > 0.5 ? this.sea.Tp : CALM_TP_S;
+    var ko = 1 - Math.exp(-dt / SEA_OPEN_TAU_S);
+    var dy = lp.y - ky, dist = Math.sqrt(SEA_RING_M * SEA_RING_M + dy * dy);
+    //The pipeline's inverse law gives ρ/dist for a voice dist away; the sea is a plane, not a
+    //point, so undo that and apply the plane law instead. Air absorption and line of sight still
+    //come from the real distance: higher is duller, and a cliff edge still shades the sea.
+    var comp = hg * dist / SEA_RING_M;
+    for(i = 0; i < this._sea.length; i++){
+      v = this._sea[i];
+      v.open += (v.target - v.open) * ko;
+      var P = v.entry.position;
+      P.x = lp.x + v.dx * SEA_RING_M; P.y = ky; P.z = lp.z + v.dz * SEA_RING_M;
+      var d = v.desc.drivers;
+      d.W = W; d.T = T; d.e = e; d.d = near; d.S = 1; d.A = 100;
+      //Power, not amplitude, splits between the voices and scales with how open each one is.
+      d.gain = this.gain * comp * Math.sqrt(v.open / SEA_VOICES);
+    }
+  };
+
+  WaterLayer.prototype._dropSea = function(){
+    if(!this._sea) return;
+    for(var i = 0; i < this._sea.length; i++) this._drop(this._sea[i].entry);
+    this._sea = null;
   };
 
   //--- the medium and the line -------------------------------------------------------------
@@ -11155,6 +11382,7 @@ Echo.runtime = Echo.runtime || {};
     dt = dt > 0 ? (dt > 0.25 ? 0.25 : dt) : 0.016;
     this._clock += dt;
     var target = 0;
+    this._camOverWater = !!(state && state.valid && !state.overDry);
     if(state && state.valid && !state.overDry){
       //submersion is eye height above the surface: +BAND → 0, −BAND → 1.
       target = smooth01((BAND_M - num(state.submersion, 1e6)) / (2 * BAND_M));
@@ -11219,6 +11447,13 @@ Echo.runtime = Echo.runtime || {};
       if(!BED_KIND[s.cls]) continue;
       var sc = num(d.gain, 0) / Math.max(3, num(s.dist, 30));
       if(sc > bs){ bs = sc; best = e; }
+    }
+    //Out at sea the ring is the loudest water there is: if the sea around you is open and no shore
+    //voice beats it, you are under the SEA (it used to fall to a calm lake, out in mid-ocean).
+    var open = this.seaOpen ? this.seaOpen() : 0;
+    if(open > 0.5 && this.sea.valid){
+      var seaSc = this.gain * open / 3;
+      if(!best || bs < seaSc){ drv.K = 2; drv.L = Math.max(0.03, this.sea.Hs * SEA_W_OF_HS); return drv; }
     }
     if(!best){ drv.K = 1; drv.L = 0.03; return drv; }
     var c = best.src.cls, bd = best.desc.drivers;
@@ -11308,6 +11543,7 @@ Echo.runtime = Echo.runtime || {};
     for(var k in this.entries) if(this.entries.hasOwnProperty(k)) this._drop(this.entries[k].entry);
     for(var i = 0; i < this._live.length; i++) this._drop(this._live[i].entry);
     if(this._bed) this._drop(this._bed.entry);
+    this._dropSea();
     this.entries = {}; this._live = []; this._bed = null; this._pending.length = 0;
     this.submerged = 0;
     if(this.adapter.setMedium) this.adapter.setMedium(null, 0);
@@ -11335,6 +11571,9 @@ Echo.runtime = Echo.runtime || {};
     if(live) for(k in this.entries) if(this.entries.hasOwnProperty(k) && !live[this.entries[k].entry.id]) starved.push(k);
     return { voices: out.length, submerged: +this.submerged.toFixed(3), bed: !!this._bed,
              sea: { from: this.sea.valid ? 'a-water' : 'calm default', Hs: +this.sea.Hs.toFixed(2), Tp: +this.sea.Tp.toFixed(1) },
+             openSea: this._sea ? { open: this._sea.map(function(v){ return +v.open.toFixed(2); }),
+                                    whitecaps: +WaterLayer.whitecaps(this.sea.U).toFixed(3),
+                                    gain: +(this._sea[0].desc.drivers.gain || 0).toFixed(3) } : null,
              starved: starved,
              splashesLive: this._live.length, sources: out };
   };

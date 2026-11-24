@@ -50,10 +50,11 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
   //`clipName`: the clip this layer plays now — L.clip, or for a VARIANT layer (L.clips) the one the
   //bank picked for this voice's drivers (see VARIANTS below).
-  function signatureOf(L, clipName){
+  //`clip2`: a VARIANT layer's second slot (BLEND below), mixed in the worklet by the packet's mix weight.
+  function signatureOf(L, clipName, clip2){
     var f = L.flutter, w = L.wobble, E = L.events;
     if(L.clip || L.clips){
-      return { kind: 'noise', clip: String(clipName || L.clip || ''), play: L.play === 'loop' ? 'loop' : undefined,
+      return { kind: 'noise', clip: String(clipName || L.clip || ''), clip2: clip2 || undefined, play: L.play === 'loop' ? 'loop' : undefined,
                colour: 'white', filter: L.filter || 'none',
                sharp: f && +f.depth > 0 ? Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10) : -1, wob: false,
                group: f && +f.depth > 0 && f.group ? String(f.group) : undefined };
@@ -72,7 +73,9 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       filter: L.filter || 'bandpass'
     };
   }
-  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + (s.play === 'loop' ? '@loop' : '') + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
+  //clip2 is in the KEY (so a change is sent) but not in the worklet's specSig (so the layer is kept
+  //and only its second slot crossfades).
+  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + (s.play === 'loop' ? '@loop' : '') + (s.clip2 ? '+' + s.clip2 : '') + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
 
   //opts: { voices, direct, buses, moduleUrl (else a Blob URL of the module), destinationBuses }
   function RecipeBank(ctx, buses, opts){
@@ -265,29 +268,57 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return d;
   }
   RecipeBank.variantDist = variantDist;
-  //The clip a record's layer `li` plays now (and kick off loading the one it should play).
+  //BLEND (2026-11-24, Dante: "15 sounds … that blended between different velocities and depths").
+  //A voice plays its TWO nearest variants at once, equal power (they are uncorrelated recordings):
+  //slot 1's amplitude is sin(m·π/2), slot 0's cos(m·π/2), and the second-nearest's share grows from
+  //0 at a recording to ½ halfway to the next, so the drivers sweep smoothly through the set instead
+  //of stepping. SLOTS ARE BY IDENTITY: a clip still in the pair keeps its slot, so the pair only
+  //changes on the side whose clip is near zero weight (and that slot still crossfades in the
+  //worklet). A layer with `blend: false` plays the nearest alone, with VARIANT_HYST as before.
+  //Returns { a: slot 0, b: slot 1 | null, m: slot 1's mix 0..1 }; kicks off loading.
   RecipeBank.prototype._variant = function(r, L, li){
-    var V = L.clips, drv = r.desc.drivers || {}, sel = L.select || {}, i, best = -1, bd = Infinity;
+    var V = L.clips, drv = r.desc.drivers || {}, sel = L.select || {}, i;
     if(!V || !V.length) return null;
-    var cur = (r.vars || (r.vars = {}))[li];
-    var cd = Infinity;
-    for(i = 0; i < V.length; i++){
-      var d = variantDist(V[i].at || {}, drv, sel);
-      if(d < bd){ bd = d; best = i; }
-      if(V[i].name === cur) cd = d;
+    var vars = r.vars || (r.vars = {}), prev = vars[li] || null;
+    var ds = [];
+    for(i = 0; i < V.length; i++) ds.push({ n: V[i].name, d: variantDist(V[i].at || {}, drv, sel) });
+    ds.sort(function(x, y){ return x.d - y.d; });
+    var A = ds[0], B = L.blend === false ? null : ds[1] || null, wB = 0;
+    if(B){ var sum = A.d + B.d; wB = sum > 1e-9 ? A.d / sum : 0; }
+    var out;
+    if(!B){
+      var want = A.n, cur = prev && prev.a;
+      if(cur && cur !== want){
+        var cd = Infinity; for(i = 0; i < ds.length; i++) if(ds[i].n === cur) cd = ds[i].d;
+        if(cd - A.d < VARIANT_HYST) want = cur;                              //hysteresis
+      }
+      out = { a: want, b: null, m: 0 };
+    } else if(prev && (prev.a === A.n || prev.a === B.n)){
+      out = prev.a === A.n ? { a: A.n, b: B.n, m: wB } : { a: B.n, b: A.n, m: 1 - wB };
+    } else if(prev && (prev.b === A.n || prev.b === B.n)){
+      out = prev.b === B.n ? { a: A.n, b: B.n, m: wB } : { a: B.n, b: A.n, m: 1 - wB };
+    } else out = { a: A.n, b: B.n, m: wB };
+    //Loading: play what is ready. Slot 1 not ready: slot 0 alone. Slot 0 not ready: slot 1 alone if it
+    //is, else the previous pair while it loads (the worklet crossfades when it arrives).
+    var ra = this._ensureClip(out.a) === 'ready', rb = out.b ? this._ensureClip(out.b) === 'ready' : false;
+    if(!rb){ out.m = 0; if(prev && prev.b && out.b !== prev.b) out.b = prev.b; }
+    if(!ra){
+      if(rb) out.m = 1;
+      else if(prev && this._ensureClip(prev.a) === 'ready') out = { a: prev.a, b: prev.b, m: prev.b && this._ensureClip(prev.b) === 'ready' ? prev.m : 0 };
     }
-    var want = V[best].name;
-    if(cur && cur !== want && cd - bd < VARIANT_HYST) want = cur;          //hysteresis
-    var st = this._ensureClip(want);
-    if(st !== 'ready' && cur && this._ensureClip(cur) === 'ready') want = cur;   //wait for it to load
-    r.vars[li] = want;
-    (this._clipUse || (this._clipUse = {}))[want] = this.ctx.currentTime;
-    return want;
+    vars[li] = out;
+    var U = this._clipUse || (this._clipUse = {}), now = this.ctx.currentTime;
+    U[out.a] = now; if(out.b) U[out.b] = now;
+    return out;
   };
-  //The clip names a record's layers play now (null for non-clip layers).
+  //The clip names a record's layers play now (null for non-clip layers), and each layer's slot 1.
   RecipeBank.prototype._clipNames = function(r){
-    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [];
-    for(var i = 0; i < L.length; i++) out.push(L[i].clips ? this._variant(r, L[i], i) : (L[i].clip || null));
+    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], two = [], mix = [];
+    for(var i = 0; i < L.length; i++){
+      if(L[i].clips){ var v = this._variant(r, L[i], i); out.push(v ? v.a : null); two.push(v ? v.b : null); mix.push(v ? v.m : 0); }
+      else { out.push(L[i].clip || null); two.push(null); mix.push(0); }
+    }
+    r._names2 = two; r._mix = mix;
     return out;
   };
   //Drop decoded loop clips nobody has played for a while, beyond MAX_LOOP_CLIPS.
@@ -360,7 +391,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   RecipeBank.prototype._layerSpecs = function(r){
     var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], key = '', names = this._clipNames(r);
     r._names = names;
-    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i], names[i]); out.push(s); key += sigKey(s) + ';'; }
+    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i], names[i], r._names2 && r._names2[i]); out.push(s); key += sigKey(s) + ';'; }
     return { specs: out, key: key };
   };
 
@@ -400,7 +431,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     for(id in this.records) this.records[id].seen = true;
 
     //Pack. Header per voice, then per layer.
-    var H = 10, P = 7, total = 1, rendered = [];
+    var H = 10, P = 8, total = 1, rendered = [];
     for(i = 0; i < recs.length && i < this.maxVoices; i++){
       r = recs[i];
       if(!r.rendered) continue;
@@ -437,6 +468,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
         buf[p] = num(t.amp, 0); buf[p + 1] = num(t.fc, 1000); buf[p + 2] = num(t.q, 0.7);
         buf[p + 3] = num(t.amp, 0) * num(t.depth, 0); buf[p + 4] = num(t.rate, 1);
         buf[p + 5] = num(t.cents, 0); buf[p + 6] = num(t.wobRate, 0.3);
+        buf[p + 7] = r._mix ? num(r._mix[l], 0) : 0;                     //BLEND: slot 1's share
       }
       o += H + L.length * P;
     }

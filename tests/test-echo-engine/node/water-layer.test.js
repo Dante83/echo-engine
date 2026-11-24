@@ -539,4 +539,55 @@ test('underwater bed: which water the camera is under picks the clip set (K) and
   r.water._bedKind(drv); eq(drv.K, 3, 'a river right here'); approx(drv.L, 1.1, 1e-9, 'its speed');
 });
 
+//--- the open sea (recorded), and depth on the river beds (2026-11-24) ---------------------------
+test('the open sea: a ring out over open water from a-water\'s sea state, plane law, nothing with no sea', () => {
+  const adapter = { extraEmitters: [], listenerPos: { x: 0, y: 2, z: 0 }, setMedium(){} };
+  const wl = new WaterLayer({ adapter });
+  wl.heightAt = () => -20;                                          //all sea
+  wl.tick(0.1);
+  eq(adapter.extraEmitters.length, 0, 'no a-water sea: nothing');
+  wl.setSeaState({ valid: true, Hs: 1.6, Tp: 7, dirX: 1, dirZ: 0, windX: 10, windZ: 0, seaLevel: 0 });
+  for(let i = 0; i < 60; i++) wl.tick(0.1);
+  const ring = adapter.extraEmitters.filter((e) => /^water:sea:/.test(e.id));
+  eq(ring.length, 4, 'four voices');
+  ok(ring.every((e) => e.textureDesc.recipe.layers[0].clips), 'leading with the ocean recordings');
+  approx(ring[0].textureDesc.drivers.W, 0.8, 1e-9, 'picked at half the Hs');
+  ok(ring[0].textureDesc.drivers.gain > 0.1, 'audible over open sea (' + ring[0].textureDesc.drivers.gain.toFixed(3) + ')');
+  const g2 = ring[0].textureDesc.drivers.gain;
+  adapter.listenerPos.y = 100; wl.tick(0.1);
+  const hgain = WaterLayer.seaHeightGain(100);
+  ok(hgain > 0.3 && hgain < 0.7, 'the plane law: gentle with height (' + hgain.toFixed(2) + ')');
+  //on land, facing inland: the ring fades
+  adapter.listenerPos.y = 2; wl.heightAt = () => 5;
+  for(let i = 0; i < 150; i++) wl.tick(0.1);
+  ok(ring[0].textureDesc.drivers.gain < 0.05 * g2, 'inland: closed');
+  wl.setSeaState(null); wl.tick(0.1);
+  eq(adapter.extraEmitters.filter((e) => /^water:sea:/.test(e.id)).length, 0, 'sea gone: ring dropped');
+});
+
+test('under the open sea the bed is the SEA, not a calm lake', () => {
+  const adapter = { extraEmitters: [], listenerPos: { x: 0, y: -2, z: 0 }, setMedium(){} };
+  const wl = new WaterLayer({ adapter });
+  wl.heightAt = () => -40;
+  wl.setSeaState({ valid: true, Hs: 2, Tp: 8, dirX: 1, dirZ: 0, seaLevel: 0 });
+  for(let i = 0; i < 60; i++){ wl.setCamera({ valid: true, overDry: false, submersion: -2, flips: 0, underwater: true }, 0.1); wl.tick(0.1); }
+  const bed = adapter.extraEmitters.find((e) => e.id === 'water:underwater');
+  ok(bed, 'the bed is on');
+  eq(bed.textureDesc.drivers.K, 2, 'K = sea');
+  approx(bed.textureDesc.drivers.L, 1, 1e-9, 'its level from the sea state');
+  //no ocean around (a lake): still a lake
+  const a2 = { extraEmitters: [], listenerPos: { x: 0, y: -1, z: 0 }, setMedium(){} }, w2 = new WaterLayer({ adapter: a2 });
+  for(let i = 0; i < 10; i++){ w2.setCamera({ valid: true, overDry: false, submersion: -1, flips: 0, underwater: true }, 0.1); w2.tick(0.1); }
+  eq(a2.extraEmitters.find((e) => e.id === 'water:underwater').textureDesc.drivers.K, 1);
+});
+
+test('depth bends a river bed around its class\'s own depth: deeper is slower and lower', () => {
+  const rate = (cls, d) => { const R = WT.recipeFor(cls); return WT.targets(R.layers[0], R, { v: 1, d, A: 100 }, WT.bundle, false, {}).wobRate; };
+  approx(rate('creek', 0.2), 1, 1e-9, 'a typical creek: as recorded');
+  approx(rate('trickle', 0.03), 1, 1e-9, 'a typical trickle: as recorded');
+  ok(rate('river', 3) < 0.92 && rate('river', 3) > 0.85, 'a 3 m river: ' + rate('river', 3).toFixed(3));
+  ok(rate('creek', 0.06) > 1.08, 'a shallow creek: ' + rate('creek', 0.06).toFixed(3));
+  approx(rate('surf', 0.3), 1, 1e-9, 'surf has no depth law');
+});
+
 done();
