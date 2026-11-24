@@ -98,6 +98,7 @@ Put this on the `<a-scene>`.
 | `waterWade`        | Wading limbs as splash one-shots                                                | `false`            |
 | `waterSplashes`    | Splash one-shots (hands, kicks, floats)                                         | `false`            |
 | `waterLine`        | The camera's waterline plunge/surface sound                                     | `false`            |
+| `waterContact`     | Recorded body-in-water sounds for whoever owns the body (the avatar)            | `true`             |
 | `waterContactCC0`  | Body-in-water recordings: use the all-CC0 alternatives (no attribution needed)  | `false`            |
 | `terrainOcclusion` | Hills between you and a source muffle it (Maekawa diffraction)                  | `true`             |
 

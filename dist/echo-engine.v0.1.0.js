@@ -8839,6 +8839,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //Body-in-water recordings (WaterContact) whose `above` stem has a CC BY sample in it have an
       //all-CC0 alternative; true picks those (no attribution needed, a little less splash).
       waterContactCC0: { type: 'boolean', default: false },
+      //The body-in-water recordings themselves, independent of the world's water layer (a page may
+      //turn its rivers off and still want the avatar to splash).
+      waterContact: { type: 'boolean', default: true },
       //TERRAIN LINE OF SIGHT (core/los) from the land's own heights: a hill between you and a
       //source muffles it by Maekawa diffraction. The code was always here; nothing handed the
       //adapter a height sampler, so outdoors only the baked enclosure occluded — and on an open
@@ -8895,7 +8898,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //water layer's own (eye = ear). Reach it as Echo.runtime.adapters._active.contact (the
       //library: request/prefetch, for callers with their own voices) or .contactPlayer.play(req, pos).
       var WCm = Echo.core.texture && Echo.core.texture.WaterContact;
-      this.contact = (this.data.water && WCm) ? new WCm.Library(this.ctx, {
+      this.contact = (this.data.waterContact && WCm) ? new WCm.Library(this.ctx, {
         cc0: this.data.waterContactCC0,
         cameraUnder: function(){ return !!(self.water && self.water.submerged >= 0.5); }
       }) : null;
@@ -9133,7 +9136,6 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       }
       this.water.tick(dt);
       this.water.tickOneShots(this.ctx);
-      if(this.contactPlayer) this.contactPlayer.tick();
     },
 
     tick: function(time, dtMs){
@@ -9148,6 +9150,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //every wind voice against a listener at 0,0,0 and then move it, audibly.
       this._tickWind(dtMs);
       this._tickWater(dtMs);
+      if(this.contactPlayer) this.contactPlayer.tick();
     },
 
     remove: function(){
