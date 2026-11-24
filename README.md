@@ -98,9 +98,20 @@ Put this on the `<a-scene>`.
 | `waterWade`        | Wading limbs as splash one-shots                                                | `false`            |
 | `waterSplashes`    | Splash one-shots (hands, kicks, floats)                                         | `false`            |
 | `waterLine`        | The camera's waterline plunge/surface sound                                     | `false`            |
+| `waterContactCC0`  | Body-in-water recordings: use the all-CC0 alternatives (no attribution needed)  | `false`            |
 | `terrainOcclusion` | Hills between you and a source muffle it (Maekawa diffraction)                  | `true`             |
 
 The wind and water layers are on by default and stay silent when the world has nothing to say.
+
+**Recorded water.** Rivers, falls, surf, lake shores and the sound under the surface lead with
+recorded, simulation-timed loops (`assets/water/`, WaterSounds), one per strength; each voice plays the
+one nearest its own drivers and crossfades when they move. A **body in water** — wading strides, swim
+strokes, kicks under water, coming up, going in, breath let out under water, steps in mud — comes from a
+second recorded set (`assets/water/contact/`), played by whoever owns the body (a-loveable-avatar's
+`loveable-sounds` does this by itself) through `Echo.runtime.adapters._active.contact`. Both are fetched
+lazily, only the recordings actually heard. They are found beside the script (`src/` or `dist/` in this
+repo's layout); host them anywhere else with `Echo.config = { waterClipBase: 'https://…/assets/water/' }`
+before echo loads.
 
 ### `echo-emitter`
 
@@ -144,6 +155,7 @@ The bundle exposes one global, `Echo`.
 | `Echo.runtime.PlaylistHost`      | Music and radio beds with crossfades                                  |
 | `Echo.runtime.WindLayer`         | The wind layer used by `echo-soundscape`                              |
 | `Echo.runtime.WaterLayer`        | The water layer used by `echo-soundscape`                             |
+| `Echo.core.texture.WaterContact` | Recorded body-in-water sounds: `Library(ctx).request({ set, … })` → stems with buffers |
 | `Echo.core.*`                    | Framework-agnostic engine: spatializer, medium, emitters, ecotope, texture recipes, bake contracts |
 
 `ThreadedEngine` options include `maxSources`, `engine`, `bundleUrl`, `workerUrl` and
@@ -228,6 +240,13 @@ sound at a time. I hope it makes your worlds a little more alive.
 * Microsoft Project Acoustics and Valve Steam Audio, whose bake-offline approach this follows
 * [coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker), the community technique behind the static-host recipe
 * [A-Frame](https://aframe.io) and [Three.js](https://threejs.org)
+* WaterSounds: the water recordings are CC0 Freesound recordings (credited per clip in
+  `assets/water/water-clips.json` and `assets/water/contact/contact-clips.json`), cut and timed by
+  Blender Mantaflow simulations with FluidSound coupled-bubble detail (Xue et al. 2023)
+* "Water Splash (Yo Frankie!)" by Blender Foundation, submitted by Lamoot, CC BY 3.0,
+  https://opengameart.org/content/water-splash-yo-frankie. Changes: trimmed, filtered, layered with other
+  sounds. Used in `wc_entry_adult_feet_above` and `wc_entry_adult_flop_above`; `waterContactCC0: true`
+  plays the all-CC0 alternatives instead.
 
 ## License
 

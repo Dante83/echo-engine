@@ -33,6 +33,16 @@
 
 **Unreleased**
 
+* Added **recorded body-in-water sounds** (`core/texture/WaterContact`): wading strides by body size,
+  depth and pace, swim strokes, kicks under water, surfacing, entries (walk in, slip in, feet first,
+  dive, flop), breath released under water (the bubbles reach the surface seconds later, where you hear
+  them from above) and steps in mud. The camera's side of the surface picks the stem; levels stay
+  physical within a kind. Lazily fetched, least-recently-used clips dropped past ~4 minutes of audio.
+  `echo-soundscape` exposes it as `.contact` / `.contactPlayer`.
+* Fixed **the built bundle not finding the water recordings**: from `dist/echo-engine*.js` the clips are
+  now looked for in `assets/water/` beside `dist/`, not only at `/echo-engine/assets/water/`.
+* Fixed **a world's own water recipes dropping the recorded beds**: an override with no clip layer of its
+  own keeps the default's beds and becomes their fallback (`beds: false` opts out).
 * Fixed **line-of-sight box yaw**: boxes turned the opposite way to a-faraway-land's bake, so any
   wall or crown not at a multiple of 90° was mirrored.
 * Fixed **terrain diffraction's crest**: the diffracting edge is now the one with the greatest

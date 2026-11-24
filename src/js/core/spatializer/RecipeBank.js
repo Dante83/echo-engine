@@ -170,6 +170,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   RecipeBank.clipBase = function(){
     if(Echo.config && Echo.config.waterClipBase) return Echo.config.waterClipBase.replace(/\/?$/, '/');
     if(SCRIPT_SRC && /\/src\/js\/core\/spatializer\/RecipeBank\.js/.test(SCRIPT_SRC)) return SCRIPT_SRC.replace(/src\/js\/core\/spatializer\/RecipeBank\.js.*$/, 'assets/water/');
+    //The built bundle (…/dist/echo-engine.v0.1.0.min.js): the repo layout puts assets/ beside dist/.
+    if(SCRIPT_SRC && /\/dist\/echo-engine[^\/]*\.js(?:[?#].*)?$/.test(SCRIPT_SRC)) return SCRIPT_SRC.replace(/dist\/echo-engine[^\/]*\.js.*$/, 'assets/water/');
     return '/echo-engine/assets/water/';
   };
   function b64(str){ var bin = atob(str), u = new Uint8Array(bin.length); for(var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }

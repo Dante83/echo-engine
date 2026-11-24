@@ -80,6 +80,9 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //for now: they came out as "odd blurping noises" (Dante, 2026-10-05).
       waterSplashes: { type: 'boolean', default: false },
       waterLine: { type: 'boolean', default: false },
+      //Body-in-water recordings (WaterContact) whose `above` stem has a CC BY sample in it have an
+      //all-CC0 alternative; true picks those (no attribution needed, a little less splash).
+      waterContactCC0: { type: 'boolean', default: false },
       //TERRAIN LINE OF SIGHT (core/los) from the land's own heights: a hill between you and a
       //source muffles it by Maekawa diffraction. The code was always here; nothing handed the
       //adapter a height sampler, so outdoors only the baked enclosure occluded — and on an open
@@ -130,6 +133,17 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
                                         splashGain: this.data.splashGain, wade: this.data.waterWade,
                                         splashes: this.data.waterSplashes, line: this.data.waterLine })
         : null;
+      //A BODY IN WATER (core/texture/WaterContact): the recorded strides, strokes, kicks, entries,
+      //breath releases and mud steps a body's owner asks for (a-loveable-avatar's loveable-sounds).
+      //Lazy: nothing is fetched until the first request. The camera's side of the surface is the
+      //water layer's own (eye = ear). Reach it as Echo.runtime.adapters._active.contact (the
+      //library: request/prefetch, for callers with their own voices) or .contactPlayer.play(req, pos).
+      var WCm = Echo.core.texture && Echo.core.texture.WaterContact;
+      this.contact = (this.data.water && WCm) ? new WCm.Library(this.ctx, {
+        cc0: this.data.waterContactCC0,
+        cameraUnder: function(){ return !!(self.water && self.water.submerged >= 0.5); }
+      }) : null;
+      this.contactPlayer = this.contact ? new WCm.Player(this.adapter, this.contact) : null;
 
       //AudioContext needs a user gesture; resume on first interaction (and on enter-vr).
       var resume = function(){ if(self.ctx.state === 'suspended') self.ctx.resume(); };
@@ -363,6 +377,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       }
       this.water.tick(dt);
       this.water.tickOneShots(this.ctx);
+      if(this.contactPlayer) this.contactPlayer.tick();
     },
 
     tick: function(time, dtMs){
@@ -383,6 +398,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(this.wind) this.wind.clear();
       if(this._offImpact){ this._offImpact(); this._offImpact = null; }
       if(this.water) this.water.clear();
+      if(this.contactPlayer) this.contactPlayer.clear();
       if(this.engine) this.engine.freeAll();
       if(Echo.runtime.adapters._active === this) Echo.runtime.adapters._active = null;
     }

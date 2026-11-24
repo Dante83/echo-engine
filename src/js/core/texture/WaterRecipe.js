@@ -125,10 +125,35 @@ Echo.core.texture = Echo.core.texture || {};
   WT.merge = function(over){
     if(!over || typeof over !== 'object') return WT.bundle;
     var b = WT.bundle, k;
-    if(over.recipes) for(k in over.recipes) if(over.recipes.hasOwnProperty(k) && over.recipes[k] && over.recipes[k].layers) b.recipes[k] = over.recipes[k];
+    //⚠ KEEP THE RECORDED BEDS (2026-11-24). A world's own recipe (a-land map.json sound.waterRecipes,
+    //tuned before the WaterSounds loop clips) has only synthetic layers; replacing the recipe whole
+    //dropped the bed and played the synthesis in its place, silently. So an override with no clip
+    //layer of its own inherits the default's clip layers, and its own layers become the fallback
+    //(exactly what the defaults' synthesis is now). `beds: false` on the override opts out.
+    if(over.recipes) for(k in over.recipes) if(over.recipes.hasOwnProperty(k) && over.recipes[k] && over.recipes[k].layers){
+      b.recipes[k] = WT.keepBeds(b.recipes[k], over.recipes[k]);
+    }
     if(over.classes) for(k in over.classes) if(over.classes.hasOwnProperty(k)) b.classes[k] = over.classes[k];
     if(over.ref) b.ref = copyRef(over.ref);
     return b;
+  };
+
+  function isClipLayer(L){ return !!(L && (L.clip || L.clips)); }
+  WT.keepBeds = function(base, over){
+    if(!base || !over || over.beds === false) return over;
+    var ol = over.layers || [], bl = base.layers || [], i;
+    for(i = 0; i < ol.length; i++) if(isClipLayer(ol[i])) return over;
+    var beds = [];
+    for(i = 0; i < bl.length; i++) if(isClipLayer(bl[i])) beds.push(bl[i]);
+    if(!beds.length) return over;
+    var out = {}, k;
+    for(k in over) if(over.hasOwnProperty(k)) out[k] = over[k];
+    out.layers = beds.concat(ol.map(function(L){
+      if(L.fallbackOnly) return L;
+      var c = {}; for(var j in L) if(L.hasOwnProperty(j)) c[j] = L[j];
+      c.fallbackOnly = true; return c;
+    }));
+    return out;
   };
 
   //Class ('creek', 'river', 'rapids', 'fall', 'underwater', …) → recipe. Never null.

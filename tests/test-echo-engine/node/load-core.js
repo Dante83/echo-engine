@@ -47,6 +47,7 @@ const ORDER = [
   'core/texture/WaterRecipe.js',
   'core/texture/water-recipes.js',
   'core/texture/WaterSplash.js',
+  'core/texture/WaterContact.js',
   'core/texture/footstep-profiles.js',
   'core/texture/Footstep.js',
   'core/texture/WindCreak.js',

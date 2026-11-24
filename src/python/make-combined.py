@@ -92,6 +92,7 @@ JS_FILES = [
     'core/texture/WaterRecipe.js',
     'core/texture/water-recipes.js',
     'core/texture/WaterSplash.js',
+    'core/texture/WaterContact.js',
     #Footsteps synthesised from the surface, the walker's weight and speed, and footwear (AFTER WaterSplash:
     #a puddle step is its wade).
     'core/texture/footstep-profiles.js',   #step profiles learned from recordings (BEFORE Footstep, which reads them)
