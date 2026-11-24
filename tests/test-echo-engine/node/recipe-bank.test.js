@@ -110,7 +110,7 @@ const CASES = [
 //EVENT layers (bubbles, plunges) exist only in the bank — the node graph is silent for them by
 //design — so the renderer comparisons are over the noise layers only.
 //(Round 9: and no CLIP layers — the comparison is of the SYNTHETIC path, which is the fallback.)
-function noEvents(recipe){ return Object.assign({}, recipe, { layers: recipe.layers.filter(l => !l.events && !l.clip) }); }
+function noEvents(recipe){ return Object.assign({}, recipe, { layers: recipe.layers.filter(l => !l.events && !l.clip && !l.clips) }); }
 function still(recipe){
   return Object.assign({}, recipe, { layers: noEvents(recipe).layers.map(l => Object.assign({}, l, { flutter: undefined })) });
 }
@@ -472,6 +472,87 @@ test('cost: 128 bank voices render faster than real time, and per voice ≥ 5× 
   console.log('    bank ' + (perBank * 100).toFixed(2) + ' %/voice (+' + (b1 * 100).toFixed(0) + ' % fixed), node ' + (perNode * 100).toFixed(2) + ' %/voice; 128 bank voices ' + (b128 * 100).toFixed(0) + ' %');
   ok(b128 < 1, '128 voices in real time');
   ok(perNode > 5 * perBank, 'per voice ≥ 5× cheaper');
+});
+
+//--- LOOP CLIPS and VARIANTS (WaterSounds, 2026-11-21) ---------------------------------------
+//A seamless source: a sine with a whole number of periods over the clip, so the wrap is smooth by
+//construction and any seam the engine adds shows as a step.
+function seamless(sec, hz){ const n = SR * sec, cyc = Math.round(hz * sec), x = new Float32Array(n);
+  for(let i = 0; i < n; i++) x[i] = Math.sin(2 * Math.PI * cyc * i / n); return x; }
+function norm(x){ let ss = 0; for(const v of x) ss += v * v; const g = 0.25 / Math.sqrt(ss / x.length); return Float32Array.from(x, v => v * g); }
+function maxStep(x){ let m = 0; for(let i = 1; i < x.length; i++) m = Math.max(m, Math.abs(x[i] - x[i - 1])); return m; }
+function loopBank(names){
+  const b = new Bank(SR, { buses: 16 });
+  for(const [name, pcm] of names) b.message({ t: 'clip', name, pcm: norm(pcm), loop: true });
+  return b;
+}
+function loopSpec(clip){ return { kind: 'noise', clip, play: 'loop', colour: 'white', sharp: -1, wob: false, filter: 'none' }; }
+function renderLoop(b, sec, amp, onBlock){
+  const p = new Float32Array(18); p.set([1, 1, 1, 22050, 10, 0, 0, 1, 0, -1, 1, amp, 1000, 0.7, 0, 1, 0, 1]); b.message({ t: 'p', buf: p });
+  const n = Math.round(SR * sec), out = new Float32Array(n), Q = 128, bus = [...Array(16)].map(() => new Float32Array(Q)), z = new Float32Array(Q);
+  for(let s = 0; s < n; s += Q){ if(onBlock) onBlock(s / SR); for(const a of bus) a.fill(0); b.process({ bus, rev: z, head: [z, z], direct: null }, Q); out.set(bus[0].subarray(0, Math.min(Q, n - s)), s); }
+  return out;
+}
+test('loop clip: played straight through at amp × 0.25 RMS, wrapping without a seam (not a grain walk)', () => {
+  const src = seamless(1.5, 220), b = loopBank([['L', src]]);
+  b.message({ t: 'add', id: 1, layers: [loopSpec('L')] });
+  const x = renderLoop(b, 5, 0.5).subarray(SR);                    //3+ wraps, past the fade-in
+  approx(20 * Math.log10(rms(x)), 20 * Math.log10(0.5 * 0.25), 0.5, 'level');
+  const own = maxStep(norm(src)) * 0.5;
+  ok(maxStep(x) < 1.2 * own, 'largest step ' + maxStep(x).toExponential(2) + ' vs the source\'s own ' + own.toExponential(2));
+});
+test('loop clip: a VARIANT switch crosses over 2 s at constant level, no gap, no click', () => {
+  //Two uncorrelated smooth sources (sines a fifth apart) at the same RMS.
+  const b = loopBank([['A', seamless(3, 200)], ['B', seamless(3, 300)]]);
+  b.message({ t: 'add', id: 1, layers: [loopSpec('A')] });
+  const x = renderLoop(b, 5, 1, t => { if(Math.abs(t - 1.5) < 1e-3) b.message({ t: 'layers', id: 1, layers: [loopSpec('B')] }); });
+  const win = SR / 10, lv = [];
+  for(let s = SR; s + win <= 4.5 * SR; s += win) lv.push(20 * Math.log10(rms(x.subarray(s, s + win))));
+  const ref = 20 * Math.log10(0.25);
+  for(const v of lv) approx(v, ref, 1.0, 'window level ' + v.toFixed(2) + ' dB');
+  ok(maxStep(x.subarray(SR)) < 1.3 * maxStep(norm(seamless(3, 300))), 'no click');
+});
+test('RecipeBank.loopSeam: trims encoder priming/padding and the wrap stays smooth', () => {
+  const RB = S.RecipeBank, body = norm(seamless(2, 150)), pad = new Float32Array(SR * 2 + 2048);
+  pad.set(body, 1024);                                              //AAC-like: silence at both ends
+  const out = RB.loopSeam(pad, SR);
+  approx(out.length, body.length - Math.round(0.05 * SR), 4, 'length: body minus the 50 ms fold');
+  const wrap = Math.abs(out[0] - out[out.length - 1]);
+  ok(wrap < 1.5 * maxStep(body), 'wrap step ' + wrap.toExponential(2));
+});
+test('RecipeBank variants: nearest by drivers (log distance), hysteresis, and it waits for the load', async () => {
+  const r = await rig(0.1, { bankVoices: 8, bankDirect: 0 });
+  const B = r.engine.bank;
+  B._clips = { a: 'ready', b: 'loading' };
+  const L = { id: 'bed', clips: [{ name: 'a', at: { W: 0.01 } }, { name: 'b', at: { W: 0.1 } }], select: { W: 1 }, play: 'loop', filter: 'none', level: 0 };
+  B.add(1, { kind: 'recipe', model: 'WaterRecipe', recipe: { id: 'x', gain: 0, layers: [L] }, drivers: { W: 0.012 } });
+  const rec = B.records[1];
+  eq(B._variant(rec, L, 0), 'a', 'near a');
+  rec.desc.drivers.W = 0.035;                                       //a hair nearer b (√(0.01·0.1) = 0.0316)
+  eq(B._variant(rec, L, 0), 'a', 'hysteresis: stays on a');
+  rec.desc.drivers.W = 0.08;
+  eq(B._variant(rec, L, 0), 'a', 'b wanted but still loading: stays on a');
+  B._clips.b = 'ready';
+  eq(B._variant(rec, L, 0), 'b', 'b loaded: switches');
+  eq(B._layerSpecs(rec).specs[0].play, 'loop', 'spec carries play: loop');
+});
+test('RecipeBank: decoded loop clips nobody plays are evicted beyond the cap', async () => {
+  const r = await rig(0.1, { bankVoices: 8, bankDirect: 0 });
+  const B = r.engine.bank, sent = [], post = B.node.port.postMessage.bind(B.node.port), now = B.ctx.currentTime;
+  B.node.port.postMessage = (m, x) => { if(m.t === 'unclip') sent.push(m.name); return post(m, x); };
+  B._clips = {}; B._clipUse = {};
+  for(let i = 0; i < 11; i++){ B._clips['c' + i] = 'ready'; B._clipUse['c' + i] = i < 9 ? now - 100 + i : now; }
+  B._evictClips();
+  eq(Object.keys(B._clips).length, 8, '8 kept');
+  eq(sent.sort().join(','), 'c0,c1,c2', 'the three idlest go');
+});
+test('shipped clip variants: every name is in assets/water/water-clips.json (when the assets are built)', () => {
+  const man = path.resolve(__dirname, '../../../assets/water/water-clips.json');
+  if(!fs.existsSync(man)){ ok(true, 'assets not built'); return; }
+  const M = JSON.parse(fs.readFileSync(man, 'utf8')), C = Echo.core.texture.WS_CLIPS;
+  let n = 0;
+  for(const set of Object.values(C)) for(const v of set){ ok(M.clips[v.name] && M.clips[v.name].loop, v.name + ' in the manifest, as a loop'); n++; }
+  ok(n >= 8, n + ' variants');
 });
 
 done();

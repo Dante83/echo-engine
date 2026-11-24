@@ -1530,7 +1530,7 @@ Echo.core.worklet.recipeBankModule = function(G){
 
   //What about a layer needs a NEW layer object to change (everything else glides).
   function specSig(s){
-    return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter +
+    return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + (s.play === 'loop' ? '@loop' : '') + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter +
            (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : '');
   }
 
@@ -1609,6 +1609,7 @@ Echo.core.worklet.recipeBankModule = function(G){
     }
     var L = {
       clip: spec.clip || null, gA: null, gB: null, gCur: -1, gPhase: 0, rateC: 1,
+      play: spec.play === 'loop' ? 'loop' : 'walk', lpos: -1, prev: null,
       sig: specSig(spec),
       car: this.carrier(c), pos: Math.random() * this.sr * CARRIER_SEC,
       step: 0.97 + Math.random() * 0.06,
@@ -1654,12 +1655,16 @@ Echo.core.worklet.recipeBankModule = function(G){
     } else if(m.t === 'clip'){
       //{ name, pcm Float32Array (RMS-normalised), grainN, hopN (samples at this rate), count, k, nb Int16Array, wt Uint8Array }
       this.clips = this.clips || {};
+      if(m.loop){ this.clips[m.name] = { pcm: m.pcm, loop: true }; return; }
       var w = new Float32Array(m.grainN);
       //EQUAL-POWER grain window (sine = √periodic-Hann: w_A² + w_B² = 1 at hop N/2). The walk joins
       //grains from DIFFERENT places, which are uncorrelated, so power — not amplitude — must be kept
       //constant across each overlap; a Hann (amplitude-complementary) window lost ~1.25 dB there.
       for(i = 0; i < m.grainN; i++) w[i] = Math.sin(Math.PI * i / m.grainN);
       this.clips[m.name] = { pcm: m.pcm, grainN: m.grainN, hopN: m.hopN, count: m.count, k: m.k, nb: m.nb, wt: m.wt, win: w };
+    } else if(m.t === 'unclip'){
+      //RecipeBank evicts a clip no voice has used for a while (a 60 s loop is ~11 MB of float PCM).
+      if(this.clips) delete this.clips[m.name];
     } else if(m.t === 'clear'){
       this.voices.clear();
     } else if(m.t === 'stop'){
@@ -1679,6 +1684,11 @@ Echo.core.worklet.recipeBankModule = function(G){
       var s = specs[i], have = V.layers[i];
       if(have && have.sig === specSig(s)){ out.push(have); continue; }
       var L = this._layer(s, have);
+      if(have && have.clip && have.play === 'loop' && L.play === 'loop' && have.clip !== L.clip && have.lpos >= 0){
+        //A VARIANT switch: the old loop fades out under the new one (see LOOP CLIPS), at its level.
+        L.prev = { clip: have.clip, pos: have.lpos, t: 0 };
+        L.amp = have.amp; L.tAmp = have.tAmp; L.rateC = have.rateC;
+      }
       if(s.group && L.mod){
         if(groups[s.group] === undefined) groups[s.group] = Math.random() * MOD_SR * MOD_SEC;
         L.mpos = groups[s.group];
@@ -1783,7 +1793,7 @@ Echo.core.worklet.recipeBankModule = function(G){
         var C = L.clip && self.clips ? self.clips[L.clip] : null, cb = null;
         if(L.clip){
           if(!C) continue;                                   //not loaded yet: silent (fallback layers cover it)
-          cb = self._clipBlock(L, C, n);
+          cb = L.play === 'loop' ? self._loopBlock(L, C, n) : self._clipBlock(L, C, n);
         }
         var car = L.car, cl = car ? car.length : 1, pos = L.pos, step = L.step, bq = L.bq;
         var mod = L.mod, ml = mod ? mod.length : 0, mpos = L.mpos, mstep = modStep0 * L.rate;
@@ -1909,6 +1919,46 @@ Echo.core.worklet.recipeBankModule = function(G){
       }
     }
     live.length = keep;
+  };
+
+  //=== LOOP CLIPS (WaterSounds, 2026-11-21) ===================================================
+  //A `play: 'loop'` clip is a seamless loop (60 s, its end crossfaded into its start when it was
+  //made) whose structure IS the sound: whole waves running up and draining back, simulation-timed.
+  //A grain walk would shred it into the short-cut texture that sounded like "a hand stirring
+  //water", so it is read straight through, wrapping, from a random start per voice (two voices on
+  //one clip do not phase). When the bank switches the layer to another VARIANT (the drivers moved:
+  //more wind, a faster stream) the old clip keeps playing under the new one and the two cross
+  //over LOOP_XF_SEC, equal power (different recordings are uncorrelated).
+  var LOOP_XF_SEC = 2.0;
+  Bank.prototype._loopBlock = function(L, C, n){
+    var out = L.cbuf && L.cbuf.length >= n ? L.cbuf : (L.cbuf = new Float32Array(Math.max(n, 128)));
+    var pcm = C.pcm, P = pcm.length, j;
+    L.rateC += ((L.tRateC || 1) - L.rateC) * 0.05;
+    var r = L.rateC > 0.5 ? (L.rateC < 2 ? L.rateC : 2) : 0.5;
+    if(L.lpos < 0) L.lpos = Math.random() * P;
+    var pos = L.lpos;
+    for(j = 0; j < n; j++){
+      var ip = pos | 0, fr = pos - ip, a = pcm[ip], b = pcm[ip + 1 < P ? ip + 1 : 0];
+      out[j] = a + (b - a) * fr;
+      pos += r; if(pos >= P) pos -= P;
+    }
+    L.lpos = pos;
+    var V = L.prev;
+    if(V){
+      var Cp = this.clips && this.clips[V.clip], XF = LOOP_XF_SEC * this.sr;
+      if(!Cp || V.t >= XF){ L.prev = null; }
+      else {
+        var pp = Cp.pcm, Pp = pp.length, q = V.pos;
+        for(j = 0; j < n; j++){
+          var th = Math.min(1, (V.t + j) / XF) * Math.PI / 2;
+          var iq = q | 0, fq = q - iq, c0 = pp[iq], c1 = pp[iq + 1 < Pp ? iq + 1 : 0];
+          out[j] = out[j] * Math.sin(th) + (c0 + (c1 - c0) * fq) * Math.cos(th);
+          q += r; if(q >= Pp) q -= Pp;
+        }
+        V.pos = q; V.t += n;
+      }
+    }
+    return out;
   };
 
   //One block of a clip layer's grain walk into a scratch buffer: two half-overlapped Hann grains,
@@ -2077,10 +2127,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
   function num(v, d){ v = +v; return (v === v && v !== Infinity && v !== -Infinity) ? v : d; }
 
-  function signatureOf(L){
+  //`clipName`: the clip this layer plays now — L.clip, or for a VARIANT layer (L.clips) the one the
+  //bank picked for this voice's drivers (see VARIANTS below).
+  function signatureOf(L, clipName){
     var f = L.flutter, w = L.wobble, E = L.events;
-    if(L.clip){
-      return { kind: 'noise', clip: String(L.clip), colour: 'white', filter: L.filter || 'none',
+    if(L.clip || L.clips){
+      return { kind: 'noise', clip: String(clipName || L.clip || ''), play: L.play === 'loop' ? 'loop' : undefined,
+               colour: 'white', filter: L.filter || 'none',
                sharp: f && +f.depth > 0 ? Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10) : -1, wob: false,
                group: f && +f.depth > 0 && f.group ? String(f.group) : undefined };
     }
@@ -2098,7 +2151,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       filter: L.filter || 'bandpass'
     };
   }
-  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
+  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + (s.play === 'loop' ? '@loop' : '') + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
 
   //opts: { voices, direct, buses, moduleUrl (else a Blob URL of the module), destinationBuses }
   function RecipeBank(ctx, buses, opts){
@@ -2212,13 +2265,22 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       return Promise.all([
         fetch(base + e.url).then(function(r){ if(!r.ok) throw new Error(e.url + ' ' + r.status); return r.arrayBuffer(); })
           .then(function(buf){ return self.ctx.decodeAudioData(buf); }),
+        e.loop || !e.grain ? null :
         fetch(base + e.grain).then(function(r){ if(!r.ok) throw new Error(e.grain + ' ' + r.status); return r.json(); })
       ]);
     }).then(function(res){
       var ab = res[0], g = res[1], sr = self.ctx.sampleRate, n = ab.length, pcm = new Float32Array(n), ch, i;
       for(ch = 0; ch < ab.numberOfChannels; ch++){ var d = ab.getChannelData(ch); for(i = 0; i < n; i++) pcm[i] += d[i] / ab.numberOfChannels; }
+      if(!g){ pcm = RecipeBank.loopSeam(pcm, sr); n = pcm.length; }
       var ss = 0; for(i = 0; i < n; i++) ss += pcm[i] * pcm[i];
       var k = 0.25 / (Math.sqrt(ss / n) || 1); for(i = 0; i < n; i++) pcm[i] *= k;
+      if(!self.node) throw new Error('bank not built');
+      if(!g){   //a LOOP clip: played straight through (worklet LOOP CLIPS), no grain map
+        if(C[name] !== 'loading') return;                    //evicted while it loaded
+        self.node.port.postMessage({ t: 'clip', name: name, pcm: pcm, loop: true }, [pcm.buffer]);
+        C[name] = 'ready';
+        return;
+      }
       var nbB = b64(g.neighbours), nb = new Int16Array(nbB.buffer, nbB.byteOffset, nbB.byteLength >> 1), wt = b64(g.weights);
       var grainN = Math.max(64, Math.round(sr * g.grainMs / 1000)); grainN += grainN & 1;
       var hopN = Math.round(sr * g.hopMs / 1000);
@@ -2231,11 +2293,93 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     });
     return C[name];
   };
+  //A LOOP clip was made seamless (its end crossfaded into its start), but AAC adds encoder priming
+  //(near-silence) at the head and padding at the tail, and browsers differ on trimming them. So: cut
+  //the near-silent edges, then fold the last 50 ms over the first 50 ms (equal power: what follows
+  //the end is, by construction, what the start holds), so the wrap is smooth whatever survived.
+  RecipeBank.loopSeam = function(pcm, sr){
+    var n = pcm.length, a = 0, b = n, pk = 0, i;
+    for(i = 0; i < n; i++){ var v = pcm[i] < 0 ? -pcm[i] : pcm[i]; if(v > pk) pk = v; }
+    var floor = pk * 1e-4;
+    while(a < n && Math.abs(pcm[a]) <= floor) a++;
+    while(b > a && Math.abs(pcm[b - 1]) <= floor) b--;
+    var X = Math.min(Math.round(0.05 * sr), (b - a) >> 2);
+    if(X < 16) return pcm.subarray(a, b).slice();
+    var out = pcm.slice(a, b - X), L = out.length;
+    for(i = 0; i < X; i++){
+      var th = (i + 0.5) / X * Math.PI / 2;
+      out[i] = out[i] * Math.sin(th) + pcm[b - X + i] * Math.cos(th);
+    }
+    return out;
+  };
+
   //Are all of this recipe's clips ready? (Kicks off loading on first ask.)
   RecipeBank.prototype._clipsReady = function(recipe){
     var L = (recipe && recipe.layers) || [], ok = true;
     for(var i = 0; i < L.length; i++) if(L[i] && L[i].clip && this._ensureClip(L[i].clip) !== 'ready') ok = false;
     return ok;
+  };
+
+  //--- VARIANTS (WaterSounds clip sets, 2026-11-21) ------------------------------------------
+  //A layer may carry `clips: [{ name, at: { driver: value, … } }, …]` and `select: { driver: weight }`:
+  //a set of recordings of the same water at different strengths (a lake at 1…8 m/s wind, surf by
+  //breaker height, a stream by speed). Each voice plays the one NEAREST its own drivers, distance
+  //Σ weight·|ln(driver / at)| (log: wave height and flow speed are ratio scales). Hysteresis: the
+  //voice stays on its clip until another is VARIANT_HYST nearer, so a driver sitting between two
+  //clips does not flip them. A clip is loaded on demand; until the nearest is ready the voice stays
+  //on what it has (the worklet crosses old → new over 2 s when it switches).
+  var VARIANT_HYST = 0.15;
+  var VARIANT_EPS = 1e-4;
+  var MAX_LOOP_CLIPS = 8;          //decoded loops kept per bank (each ~11 MB); least recently used go
+  var CLIP_IDLE_SEC = 20;
+  function variantDist(at, drv, sel){
+    var d = 0, k, w;
+    for(k in sel){
+      if(!sel.hasOwnProperty(k) || at[k] === undefined) continue;
+      w = +sel[k] || 0;
+      d += w * Math.abs(Math.log((Math.max(0, num(drv[k], 0)) + VARIANT_EPS) / (Math.max(0, +at[k]) + VARIANT_EPS)));
+    }
+    return d;
+  }
+  RecipeBank.variantDist = variantDist;
+  //The clip a record's layer `li` plays now (and kick off loading the one it should play).
+  RecipeBank.prototype._variant = function(r, L, li){
+    var V = L.clips, drv = r.desc.drivers || {}, sel = L.select || {}, i, best = -1, bd = Infinity;
+    if(!V || !V.length) return null;
+    var cur = (r.vars || (r.vars = {}))[li];
+    var cd = Infinity;
+    for(i = 0; i < V.length; i++){
+      var d = variantDist(V[i].at || {}, drv, sel);
+      if(d < bd){ bd = d; best = i; }
+      if(V[i].name === cur) cd = d;
+    }
+    var want = V[best].name;
+    if(cur && cur !== want && cd - bd < VARIANT_HYST) want = cur;          //hysteresis
+    var st = this._ensureClip(want);
+    if(st !== 'ready' && cur && this._ensureClip(cur) === 'ready') want = cur;   //wait for it to load
+    r.vars[li] = want;
+    (this._clipUse || (this._clipUse = {}))[want] = this.ctx.currentTime;
+    return want;
+  };
+  //The clip names a record's layers play now (null for non-clip layers).
+  RecipeBank.prototype._clipNames = function(r){
+    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [];
+    for(var i = 0; i < L.length; i++) out.push(L[i].clips ? this._variant(r, L[i], i) : (L[i].clip || null));
+    return out;
+  };
+  //Drop decoded loop clips nobody has played for a while, beyond MAX_LOOP_CLIPS.
+  RecipeBank.prototype._evictClips = function(){
+    var C = this._clips, U = this._clipUse, now = this.ctx.currentTime, loaded = [], k;
+    if(!C || !U) return;
+    for(k in U) if(U.hasOwnProperty(k) && C[k] === 'ready') loaded.push(k);
+    if(loaded.length <= MAX_LOOP_CLIPS) return;
+    loaded.sort(function(a, b){ return U[a] - U[b]; });
+    for(var i = 0; i < loaded.length - MAX_LOOP_CLIPS; i++){
+      k = loaded[i];
+      if(now - U[k] < CLIP_IDLE_SEC) break;
+      delete C[k]; delete U[k];
+      if(this.node) this.node.port.postMessage({ t: 'unclip', name: k });
+    }
   };
 
   RecipeBank.prototype.has = function(id){ return !!this.records[id]; };
@@ -2291,8 +2435,9 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   };
 
   RecipeBank.prototype._layerSpecs = function(r){
-    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], key = '';
-    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i]); out.push(s); key += sigKey(s) + ';'; }
+    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], key = '', names = this._clipNames(r);
+    r._names = names;
+    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i], names[i]); out.push(s); key += sigKey(s) + ';'; }
     return { specs: out, key: key };
   };
 
@@ -2347,8 +2492,14 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var bundle = M.bundle, solo = M.soloing(recipe);
       //FALLBACK: a recipe with clips plays its clip layers once they are all ready, and its
       //`fallbackOnly` layers until then (or for good, if one failed). The worklet smooths the swap.
-      var hasClip = false; for(var hc = 0; hc < L.length; hc++) if(L[hc].clip){ hasClip = true; break; }
-      var clipsOn = hasClip && this._clipsReady(recipe);
+      var hasClip = false, clipsOn = true, nm = r._names || [];
+      for(var hc = 0; hc < L.length; hc++){
+        if(!L[hc].clip && !L[hc].clips) continue;
+        hasClip = true;
+        var cn = nm[hc] || L[hc].clip;
+        if(!cn || this._ensureClip(cn) !== 'ready') clipsOn = false;
+      }
+      clipsOn = hasClip && clipsOn;
       //Pan: equal power between the two nearest buses. Continuous across a bus boundary
       //(wB → 1 there, and becomes the next pair's wA = 1), which the worklet relies on.
       var az = Math.atan2(r.x, -r.z); if(az < 0) az += TAU2;
@@ -2359,7 +2510,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var p = o + H;
       for(var l = 0; l < L.length; l++, p += P){
         M.targets(L[l], recipe, drv, bundle, solo, t);
-        if(hasClip && (L[l].fallbackOnly ? clipsOn : (L[l].clip && !clipsOn))) t.amp = 0;
+        if(hasClip && (L[l].fallbackOnly ? clipsOn : ((L[l].clip || L[l].clips) && !clipsOn))) t.amp = 0;
         buf[p] = num(t.amp, 0); buf[p + 1] = num(t.fc, 1000); buf[p + 2] = num(t.q, 0.7);
         buf[p + 3] = num(t.amp, 0) * num(t.depth, 0); buf[p + 4] = num(t.rate, 1);
         buf[p + 5] = num(t.cents, 0); buf[p + 6] = num(t.wobRate, 0.3);
@@ -2371,6 +2522,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.node.port.postMessage({ batch: batch }, [buf.buffer]);
     this.renderedCount = rendered.length;
     this.recordCount = recs.length;
+    this._evictClips();
   };
 
   RecipeBank.prototype._assignDirect = function(recs, now){
@@ -5253,7 +5405,7 @@ Echo.core.texture = Echo.core.texture || {};
 
   //What, about a layer, needs NEW NODES to change (everything else is a param glide).
   function signature(L){
-    if(L.events || L.clip) return 'events';            //bank-only layers (events, recorded clips): silent here
+    if(L.events || L.clip || L.clips) return 'events';  //bank-only layers (events, recorded clips, clip variants): silent here
     var f = L.flutter, w = L.wobble;
     var fs = f && +f.depth > 0 ? ('f' + Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10)) : '-';
     var ws = w && +w.cents > 0 ? 'w' : '-';
@@ -5764,7 +5916,7 @@ Echo.core.texture = Echo.core.texture || {};
     out = out || {};
     var silent = layer.mute || (soloing && !layer.solo);
     out.amp = silent ? 0 : WT.ampOf(layer, recipe, drv, bundle);
-    if(layer.clip){
+    if(layer.clip || layer.clips){
       //Clip: fc/q only matter if it has a filter; wobRate carries the PLAYBACK RATE.
       out.fc = WT.fcOf(layer, drv, bundle);
       out.q = clamp(num(layer.q, 0.7), 0.0001, 60);
@@ -5825,6 +5977,16 @@ if(typeof module !== 'undefined' && module.exports){ module.exports = Echo.core.
 //here is back to its saved version (echo f20f0a0) EXCEPT underwater, which kept its fitted bed and bubble
 //events ("somehow we got underwater good"). Next: RECORDED water beds (GrainGraph walks of real recordings
 //in the bank), with synthesis only where it earns its place. The event engine stays in the bank.
+//
+//ROUND 10 — WATERSOUNDS LOOP CLIPS (2026-11-21, Dante: "Nailed it!"). lap, surf, trickle, creek, river,
+//rapids, fall and underwater each lead with a `bed` layer of RECORDED, SIMULATION-TIMED loops (WaterSounds:
+//CC0 recordings cut into whole-wave passages, chosen and timed by Blender Mantaflow sims, FluidSound
+//coupled-bubble detail). One clip per strength (WS_CLIPS, generated by WaterSounds/export_echo.py); the
+//bank plays the variant nearest the voice's drivers (RecipeBank VARIANTS) straight through (worklet LOOP
+//CLIPS, never a grain walk: that shreds the waves). Each bed's level comes from breakwater/clips/
+//calibrate.js, so it is as loud as the synthesis below it, which is now `fallbackOnly` (while loading,
+//on failure, and on the node-graph path). Rebuild: export_echo.py → make-clips.js watersounds.json →
+//calibrate.js (paste the levels).
 //
 //FITTED vs SEEDS (2026-10-05). creek, river, rapids, fall and the underwater drone are FITTED
 //to recordings (octave-band shape; see each block, and echo-engine/tools/breakwater/fit). Those
@@ -5888,6 +6050,63 @@ if(typeof module !== 'undefined' && module.exports){ module.exports = Echo.core.
 Echo.core = Echo.core || {};
 Echo.core.texture = Echo.core.texture || {};
 
+//<WATERSOUNDS-CLIPS> generated by WaterSounds/export_echo.py — do not edit by hand.
+//Per recipe: the recorded variants a voice picks from by its drivers (RecipeBank VARIANTS).
+Echo.core.texture.WS_CLIPS = {"lap":[{"name":"ws_lake_01","at":{"W":0.0144}},
+  {"name":"ws_lake_02","at":{"W":0.0217}},
+  {"name":"ws_lake_03","at":{"W":0.0289}},
+  {"name":"ws_lake_04","at":{"W":0.0361}},
+  {"name":"ws_lake_05","at":{"W":0.0433}},
+  {"name":"ws_lake_06","at":{"W":0.0506}},
+  {"name":"ws_lake_07","at":{"W":0.0578}},
+  {"name":"ws_lake_08","at":{"W":0.065}},
+  {"name":"ws_lake_09","at":{"W":0.0722}},
+  {"name":"ws_lake_10","at":{"W":0.0795}},
+  {"name":"ws_lake_11","at":{"W":0.0867}},
+  {"name":"ws_lake_12","at":{"W":0.0939}},
+  {"name":"ws_lake_13","at":{"W":0.1011}},
+  {"name":"ws_lake_14","at":{"W":0.1084}},
+  {"name":"ws_lake_15","at":{"W":0.1156}}],"surf":[{"name":"ws_ocean_01","at":{"W":0.193}},
+  {"name":"ws_ocean_02","at":{"W":0.38}},
+  {"name":"ws_ocean_03","at":{"W":0.631}},
+  {"name":"ws_ocean_04","at":{"W":0.945}},
+  {"name":"ws_ocean_05","at":{"W":1.321}},
+  {"name":"ws_ocean_06","at":{"W":1.761}},
+  {"name":"ws_ocean_07","at":{"W":2.265}},
+  {"name":"ws_ocean_08","at":{"W":2.831}},
+  {"name":"ws_ocean_09","at":{"W":3.46}},
+  {"name":"ws_ocean_10","at":{"W":4.153}},
+  {"name":"ws_ocean_11","at":{"W":4.909}},
+  {"name":"ws_ocean_12","at":{"W":5.727}},
+  {"name":"ws_ocean_13","at":{"W":6.609}},
+  {"name":"ws_ocean_14","at":{"W":7.555}},
+  {"name":"ws_ocean_15","at":{"W":8.563}}],"trickle":[{"name":"ws_river_01","at":{"v":0.3}},
+  {"name":"ws_river_02","at":{"v":0.354}},
+  {"name":"ws_river_03","at":{"v":0.417}}],"creek":[{"name":"ws_river_04","at":{"v":0.491}},
+  {"name":"ws_river_05","at":{"v":0.579}},
+  {"name":"ws_river_06","at":{"v":0.683}},
+  {"name":"ws_river_07","at":{"v":0.805}}],"river":[{"name":"ws_river_08","at":{"v":0.949}},
+  {"name":"ws_river_09","at":{"v":1.118}},
+  {"name":"ws_river_10","at":{"v":1.318}}],"rapids":[{"name":"ws_river_11","at":{"v":1.554}},
+  {"name":"ws_river_12","at":{"v":1.832}},
+  {"name":"ws_river_13","at":{"v":2.159}}],"fall":[{"name":"ws_river_14","at":{"Q":3.0}},
+  {"name":"ws_river_15","at":{"Q":30.0}}],"underwater":[{"name":"ws_under_lake_01","at":{"K":1,"L":0.0144}},
+  {"name":"ws_under_lake_04","at":{"K":1,"L":0.0361}},
+  {"name":"ws_under_lake_08","at":{"K":1,"L":0.065}},
+  {"name":"ws_under_lake_12","at":{"K":1,"L":0.0939}},
+  {"name":"ws_under_lake_15","at":{"K":1,"L":0.1156}},
+  {"name":"ws_under_ocean_01","at":{"K":2,"L":0.1927}},
+  {"name":"ws_under_ocean_04","at":{"K":2,"L":0.9447}},
+  {"name":"ws_under_ocean_08","at":{"K":2,"L":2.831}},
+  {"name":"ws_under_ocean_12","at":{"K":2,"L":5.7274}},
+  {"name":"ws_under_ocean_15","at":{"K":2,"L":8.5627}},
+  {"name":"ws_under_river_01","at":{"K":3,"L":0.3}},
+  {"name":"ws_under_river_04","at":{"K":3,"L":0.491}},
+  {"name":"ws_under_river_08","at":{"K":3,"L":0.949}},
+  {"name":"ws_under_river_12","at":{"K":3,"L":1.832}},
+  {"name":"ws_under_river_15","at":{"K":3,"L":3.0}}]};
+//</WATERSOUNDS-CLIPS>
+
 Echo.core.texture.WATER_RECIPES = {
   version: 3,
   ref: { Q: 1, v: 1, e: 0.5, H: 5, A: 100, d: 0.3, W: 1, T: 8 },
@@ -5904,10 +6123,14 @@ Echo.core.texture.WATER_RECIPES = {
     //Now a soft liquid flow with a slowly MOVING (not chopped) mid band for the sense of water
     //finding its way over stones. Removed: tinkle (chopped 3 kHz band), seep (white 4.5 kHz hiss).
     trickle: { id: 'trickle', name: 'Trickle', gain: -6, layers: [
-      { id: 'flow',   noise: 'pink',  filter: 'bandpass', fc: 1200, q: 0.8, level: -24,
+      //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
+      //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
+      //play only while it loads (fallbackOnly).
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.trickle, select: { v: 1 }, play: 'loop', filter: 'none', level: -31.6, amp: { A: 0.5, d: 0.5, v: 1 } },
+      { fallbackOnly: true, id: 'flow',   noise: 'pink',  filter: 'bandpass', fc: 1200, q: 0.8, level: -24,
         amp: { A: 0.5, d: 0.5, v: 1 }, pitch: { d: -0.15, v: 0.15 },
         flutter: { rate: 0.8, depth: 0.3, sharp: 0 } },
-      { id: 'run',    noise: 'pink',  filter: 'bandpass', fc: 2200, q: 2.5, level: -30,
+      { fallbackOnly: true, id: 'run',    noise: 'pink',  filter: 'bandpass', fc: 2200, q: 2.5, level: -30,
         amp: { A: 0.5, d: 0.5, v: 0.8 }, pitch: { d: -0.1, v: 0.1 },
         wobble: { cents: 400, rate: 1.5 } }
     ]},
@@ -5919,17 +6142,21 @@ Echo.core.texture.WATER_RECIPES = {
     //band, so each driver law stays alive. (Round 6 removed the chopped and hissing layers; this is the
     //shape under them, measured.)
     creek: { id: 'creek', name: 'Stream', gain: -6, layers: [
-      { id: 'body', noise: 'brown', filter: 'lowpass', fc: 200, q: 0.7, level: -35,
+      //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
+      //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
+      //play only while it loads (fallbackOnly).
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.creek, select: { v: 1 }, play: 'loop', filter: 'none', level: -21.9, amp: { A: 0.5, d: 0.5, v: 1.2 } },
+      { fallbackOnly: true, id: 'body', noise: 'brown', filter: 'lowpass', fc: 200, q: 0.7, level: -35,
         amp: { A: 0.5, d: 1.5, v: 0.5 }, pitch: { d: -0.2 }, onset: { on: 'd', at: 0.25, width: 0.3 } },
-      { id: 'gurgle', noise: 'pink', filter: 'bandpass', fc: 300, q: 1, level: -42.4,
+      { fallbackOnly: true, id: 'gurgle', noise: 'pink', filter: 'bandpass', fc: 300, q: 1, level: -42.4,
         amp: { A: 0.5, d: 1, v: 0.8 }, pitch: { d: -0.2 }, flutter: { rate: 2.5, depth: 0.5, sharp: 0.3 } },
-      { id: 'low', noise: 'pink', filter: 'bandpass', fc: 700, q: 0.8, level: -25.4,
+      { fallbackOnly: true, id: 'low', noise: 'pink', filter: 'bandpass', fc: 700, q: 0.8, level: -25.4,
         amp: { A: 0.5, d: 0.7, v: 1.1 }, pitch: { d: -0.1 }, flutter: { rate: 0.8, depth: 0.3, sharp: 0 } },
-      { id: 'rush', noise: 'pink', filter: 'bandpass', fc: 1500, q: 0.7, level: -15.4,
+      { fallbackOnly: true, id: 'rush', noise: 'pink', filter: 'bandpass', fc: 1500, q: 0.7, level: -15.4,
         amp: { A: 0.5, d: 0.5, v: 1.5 }, pitch: { v: 0.15, d: -0.1 }, flutter: { rate: 0.6, depth: 0.2, sharp: 0 } },
-      { id: 'air', noise: 'pink', filter: 'bandpass', fc: 3500, q: 0.8, level: -22.7,
+      { fallbackOnly: true, id: 'air', noise: 'pink', filter: 'bandpass', fc: 3500, q: 0.8, level: -22.7,
         amp: { A: 0.5, d: 0.3, v: 1.7 }, pitch: { v: 0.1 }, flutter: { rate: 0.5, depth: 0.2, sharp: 0 } },
-      { id: 'top', noise: 'pink', filter: 'highpass', fc: 7000, q: 0.5, level: -44.7,
+      { fallbackOnly: true, id: 'top', noise: 'pink', filter: 'highpass', fc: 7000, q: 0.5, level: -44.7,
         amp: { A: 0.5, d: 0.2, v: 2 } }
     ]},
 
@@ -5940,15 +6167,19 @@ Echo.core.texture.WATER_RECIPES = {
     //band, so each driver law stays alive. (Round 6 removed the chopped and hissing layers; this is the
     //shape under them, measured.)
     river: { id: 'river', name: 'River glide', gain: -6, layers: [
-      { id: 'body', noise: 'brown', filter: 'lowpass', fc: 160, q: 0.7, level: -55.4,
+      //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
+      //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
+      //play only while it loads (fallbackOnly).
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.river, select: { v: 1 }, play: 'loop', filter: 'none', level: -20.7, amp: { A: 0.5, d: 0.8, v: 0.8 } },
+      { fallbackOnly: true, id: 'body', noise: 'brown', filter: 'lowpass', fc: 160, q: 0.7, level: -55.4,
         amp: { A: 0.5, d: 1, v: 0.5 }, pitch: { d: -0.2 } },
-      { id: 'low', noise: 'pink', filter: 'bandpass', fc: 220, q: 1.4, level: -27.4,
+      { fallbackOnly: true, id: 'low', noise: 'pink', filter: 'bandpass', fc: 220, q: 1.4, level: -27.4,
         amp: { A: 0.5, d: 0.8, v: 0.8 }, pitch: { d: -0.15 }, flutter: { rate: 0.7, depth: 0.3, sharp: 0 } },
-      { id: 'wash', noise: 'white', filter: 'bandpass', fc: 500, q: 1, level: -0.7,
+      { fallbackOnly: true, id: 'wash', noise: 'white', filter: 'bandpass', fc: 500, q: 1, level: -0.7,
         amp: { A: 0.5, d: 0.5, v: 1.2 }, pitch: { d: -0.1 }, onset: { on: 'v', at: 0.15, width: 0.2 }, flutter: { rate: 1.5, depth: 0.3, sharp: 0.2 } },
-      { id: 'mid', noise: 'white', filter: 'bandpass', fc: 1100, q: 0.9, level: -21.4,
+      { fallbackOnly: true, id: 'mid', noise: 'white', filter: 'bandpass', fc: 1100, q: 0.9, level: -21.4,
         amp: { A: 0.5, d: 0.3, v: 1.4 }, onset: { on: 'v', at: 0.3, width: 0.3 }, flutter: { rate: 1, depth: 0.25, sharp: 0 } },
-      { id: 'air', noise: 'white', filter: 'bandpass', fc: 3000, q: 0.8, level: -29.3,
+      { fallbackOnly: true, id: 'air', noise: 'white', filter: 'bandpass', fc: 3000, q: 0.8, level: -29.3,
         amp: { A: 0.5, v: 1.7 }, onset: { on: 'v', at: 0.4, width: 0.4 } }
     ]},
 
@@ -5960,15 +6191,19 @@ Echo.core.texture.WATER_RECIPES = {
     //band, so each driver law stays alive. (Round 6 removed the chopped and hissing layers; this is the
     //shape under them, measured.)
     rapids: { id: 'rapids', name: 'Rapids', gain: -6, layers: [
-      { id: 'churn', noise: 'brown', filter: 'lowpass', fc: 110, q: 0.7, level: -53.2,
+      //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
+      //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
+      //play only while it loads (fallbackOnly).
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.rapids, select: { v: 1 }, play: 'loop', filter: 'none', level: -19.7, amp: { A: 0.5, d: 0.7, v: 1.2 } },
+      { fallbackOnly: true, id: 'churn', noise: 'brown', filter: 'lowpass', fc: 110, q: 0.7, level: -53.2,
         amp: { A: 0.5, d: 1.25, v: 0.75 }, pitch: { d: -0.2 }, onset: { on: 'd', at: 0.4, width: 0.4 }, flutter: { rate: 1.5, depth: 0.4, sharp: 0.2 } },
-      { id: 'low', noise: 'pink', filter: 'bandpass', fc: 220, q: 1.4, level: -20.6,
+      { fallbackOnly: true, id: 'low', noise: 'pink', filter: 'bandpass', fc: 220, q: 1.4, level: -20.6,
         amp: { A: 0.5, d: 0.9, v: 1 }, pitch: { d: -0.15 }, flutter: { rate: 1, depth: 0.3, sharp: 0 } },
-      { id: 'rush', noise: 'white', filter: 'bandpass', fc: 450, q: 1, level: -10.6,
+      { fallbackOnly: true, id: 'rush', noise: 'white', filter: 'bandpass', fc: 450, q: 1, level: -10.6,
         amp: { A: 0.5, d: 0.5, v: 1.5, e: 1 }, pitch: { d: -0.15 }, onset: { on: 'e', at: 0.3, width: 0.3 }, flutter: { rate: 0.8, depth: 0.25, sharp: 0 } },
-      { id: 'mid', noise: 'white', filter: 'bandpass', fc: 1000, q: 0.9, level: -33.3,
+      { fallbackOnly: true, id: 'mid', noise: 'white', filter: 'bandpass', fc: 1000, q: 0.9, level: -33.3,
         amp: { A: 0.5, d: 0.3, v: 1.6, e: 1 }, onset: { on: 'e', at: 0.3, width: 0.3 }, flutter: { rate: 0.6, depth: 0.2, sharp: 0 } },
-      { id: 'air', noise: 'white', filter: 'bandpass', fc: 2500, q: 0.8, level: -50.3,
+      { fallbackOnly: true, id: 'air', noise: 'white', filter: 'bandpass', fc: 2500, q: 0.8, level: -50.3,
         amp: { A: 0.5, v: 1.8, e: 1.2 }, onset: { on: 'e', at: 0.4, width: 0.3 } }
     ]},
 
@@ -5979,17 +6214,21 @@ Echo.core.texture.WATER_RECIPES = {
     //band, so each driver law stays alive. (Round 6 removed the chopped and hissing layers; this is the
     //shape under them, measured.)
     fall: { id: 'fall', name: 'Waterfall', gain: -8, layers: [
-      { id: 'thunder', noise: 'brown', filter: 'lowpass', fc: 90, q: 0.7, level: -17.5,
+      //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
+      //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
+      //play only while it loads (fallbackOnly).
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.fall, select: { Q: 1 }, play: 'loop', filter: 'none', level: -14.9, amp: { Q: 0.5, H: 0.5 } },
+      { fallbackOnly: true, id: 'thunder', noise: 'brown', filter: 'lowpass', fc: 90, q: 0.7, level: -17.5,
         amp: { Q: 0.5, H: 0.5 }, pitch: { H: -0.15 } },
-      { id: 'low', noise: 'pink', filter: 'bandpass', fc: 130, q: 0.7, level: -22.4,
+      { fallbackOnly: true, id: 'low', noise: 'pink', filter: 'bandpass', fc: 130, q: 0.7, level: -22.4,
         amp: { Q: 0.5, H: 0.5 }, pitch: { H: -0.15 }, flutter: { rate: 0.5, depth: 0.25, sharp: 0 } },
-      { id: 'roar', noise: 'pink', filter: 'bandpass', fc: 300, q: 0.6, level: -14.5,
+      { fallbackOnly: true, id: 'roar', noise: 'pink', filter: 'bandpass', fc: 300, q: 0.6, level: -14.5,
         amp: { Q: 0.5, H: 0.5 }, pitch: { Q: -0.1, H: -0.2 } },
-      { id: 'body', noise: 'pink', filter: 'bandpass', fc: 800, q: 0.6, level: -15.5,
+      { fallbackOnly: true, id: 'body', noise: 'pink', filter: 'bandpass', fc: 800, q: 0.6, level: -15.5,
         amp: { Q: 0.45, H: 0.5 }, pitch: { H: -0.1 } },
-      { id: 'upper', noise: 'pink', filter: 'bandpass', fc: 2200, q: 0.7, level: -19.8,
+      { fallbackOnly: true, id: 'upper', noise: 'pink', filter: 'bandpass', fc: 2200, q: 0.7, level: -19.8,
         amp: { Q: 0.4, H: 0.6 } },
-      { id: 'air', noise: 'pink', filter: 'highpass', fc: 6000, q: 0.5, level: -25.8,
+      { fallbackOnly: true, id: 'air', noise: 'pink', filter: 'highpass', fc: 6000, q: 0.5, level: -25.8,
         amp: { Q: 0.4, H: 0.7 } }
     ]},
 
@@ -6005,23 +6244,27 @@ Echo.core.texture.WATER_RECIPES = {
     //Fizz and lap are softer and smooth (no sharp flutter: sharp knocks are the patter).
     //Scratch ear, real sholes east beach, Hs 0.5: 5 m in ≈ −14 dBFS, 100 m ≈ −25.
     surf: { id: 'surf', name: 'Surf on a beach', gain: 4, layers: [
-      { id: 'boom',  noise: 'brown', filter: 'lowpass',  fc: 110, q: 0.7, level: -15,
+      //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
+      //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
+      //play only while it loads (fallbackOnly).
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.surf, select: { W: 1 }, play: 'loop', filter: 'none', level: -12.8, amp: { A: 0.5, W: 0.9 } },
+      { fallbackOnly: true, id: 'boom',  noise: 'brown', filter: 'lowpass',  fc: 110, q: 0.7, level: -15,
         amp: { A: 0.5, W: 1.1 }, pitch: { W: -0.2 },
         onset: { on: 'W', at: 0.4, width: 0.5 },
         flutter: { rate: 0.125, rateOn: 'T', rateExp: -1, depth: 0.8, sharp: 0.5 } },
-      { id: 'roar',  noise: 'pink',  filter: 'bandpass', fc: 500, q: 0.6, level: -14,
+      { fallbackOnly: true, id: 'roar',  noise: 'pink',  filter: 'bandpass', fc: 500, q: 0.6, level: -14,
         amp: { A: 0.5, W: 0.9 }, pitch: { W: -0.15 },
         flutter: { rate: 0.125, rateOn: 'T', rateExp: -1, depth: 0.7, sharp: 0.3 } },
-      { id: 'wash',  noise: 'pink',  filter: 'bandpass', fc: 1100, q: 0.5, level: -15,
+      { fallbackOnly: true, id: 'wash',  noise: 'pink',  filter: 'bandpass', fc: 1100, q: 0.5, level: -15,
         amp: { A: 0.5, W: 0.7 },
         flutter: { rate: 0.1, rateOn: 'T', rateExp: -1, depth: 0.5, sharp: 0.1 } },
-      { id: 'crash', noise: 'pink',  filter: 'bandpass', fc: 700, q: 0.5, level: -16,
+      { fallbackOnly: true, id: 'crash', noise: 'pink',  filter: 'bandpass', fc: 700, q: 0.5, level: -16,
         amp: { A: 0.5, W: 0.9, S: 1 }, pitch: { W: -0.1 },
         onset: { on: 'W', at: 0.25, width: 0.3 } },
-      { id: 'fizz',  noise: 'pink',  filter: 'highpass', fc: 3000, q: 0.5, level: -26,
+      { fallbackOnly: true, id: 'fizz',  noise: 'pink',  filter: 'highpass', fc: 3000, q: 0.5, level: -26,
         amp: { A: 0.5, W: 0.6 },
         flutter: { rate: 0.08, rateOn: 'T', rateExp: -1, depth: 0.3, sharp: 0 } },
-      { id: 'lap',   noise: 'pink',  filter: 'bandpass', fc: 800, q: 1, level: -27,
+      { fallbackOnly: true, id: 'lap',   noise: 'pink',  filter: 'bandpass', fc: 800, q: 1, level: -27,
         amp: { A: 0.5, W: 0.4 },
         flutter: { rate: 0.35, depth: 0.4, sharp: 0 } }
     ]},
@@ -6031,14 +6274,18 @@ Echo.core.texture.WATER_RECIPES = {
     //read high; at 2 cm chop they are ~17 dB lower. Each wavelet is a slap (S), a small hollow
     //plop under it, and a trickle back. Quiet and close: ref distance 3 m in WaterLayer.
     lap: { id: 'lap', name: 'Lapping on a lake shore', gain: 0, layers: [
+      //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
+      //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
+      //play only while it loads (fallbackOnly).
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.lap, select: { W: 1 }, play: 'loop', filter: 'none', level: -20.2, amp: { A: 0.5, W: 0.5 } },
       //Round 5: rounder and quieter. A white 1.1 kHz slap on a fast clock was a patter.
-      { id: 'slap',    noise: 'pink',  filter: 'bandpass', fc: 750, q: 1.2, level: -8,
+      { fallbackOnly: true, id: 'slap',    noise: 'pink',  filter: 'bandpass', fc: 750, q: 1.2, level: -8,
         amp: { A: 0.5, W: 0.5, S: 1 }, pitch: { W: -0.1 },
         wobble: { cents: 200, rate: 1.5 } },
-      { id: 'plop',    noise: 'pink',  filter: 'bandpass', fc: 320, q: 1.8, level: -11,
+      { fallbackOnly: true, id: 'plop',    noise: 'pink',  filter: 'bandpass', fc: 320, q: 1.8, level: -11,
         amp: { A: 0.5, W: 0.5, S: 1 }, pitch: { W: -0.1 },
         wobble: { cents: 300, rate: 1 } },
-      { id: 'trickle', noise: 'pink',  filter: 'highpass', fc: 2500, q: 0.5, level: -24,
+      { fallbackOnly: true, id: 'trickle', noise: 'pink',  filter: 'highpass', fc: 2500, q: 0.5, level: -24,
         amp: { A: 0.5, W: 0.4, S: 0.4 } }
     ]},
 
@@ -6049,13 +6296,17 @@ Echo.core.texture.WATER_RECIPES = {
     //of the recording in its own band, so each driver law stays alive. Re-fit after new recordings:
     //bands.py → fit-water.js → write-recipes.js.
     underwater: { id: 'underwater', name: 'Under the surface', gain: 0, layers: [
-      { id: 'drone', noise: 'white', filter: 'lowpass', fc: 270, q: 4, level: -18.4 },
-      { id: 'sub', noise: 'brown', filter: 'lowpass', fc: 60, q: 0.7, level: -17.5 },
-      { id: 'press', noise: 'pink', filter: 'lowpass', fc: 180, q: 1, level: -7.4,
+      //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
+      //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
+      //play only while it loads (fallbackOnly).
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.underwater, select: { K: 10, L: 1 }, play: 'loop', filter: 'none', level: -8.5 },
+      { fallbackOnly: true, id: 'drone', noise: 'white', filter: 'lowpass', fc: 270, q: 4, level: -18.4 },
+      { fallbackOnly: true, id: 'sub', noise: 'brown', filter: 'lowpass', fc: 60, q: 0.7, level: -17.5 },
+      { fallbackOnly: true, id: 'press', noise: 'pink', filter: 'lowpass', fc: 180, q: 1, level: -7.4,
         flutter: { rate: 0.3, depth: 0.3, sharp: 0 } },
-      { id: 'bubbles', level: -57.4,
+      { fallbackOnly: true, id: 'bubbles', level: -57.4,
         events: { kind: 'bubbles', rate: 12, rMin: 0.0015, rMax: 0.008, sizeExp: 1.5, chirp: 0.25, maxLive: 32 } },
-      { id: 'trace', noise: 'pink', filter: 'bandpass', fc: 1800, q: 0.8, level: -49.7 }
+      { fallbackOnly: true, id: 'trace', noise: 'pink', filter: 'bandpass', fc: 1800, q: 0.8, level: -49.7 }
     ]}
   }
 };
@@ -10572,10 +10823,33 @@ Echo.runtime = Echo.runtime || {};
         this.adapter.extraEmitters.push(entry);
       }
       this._bed.desc.drivers.gain = amt * this.gain;
+      this._bedKind(this._bed.desc.drivers);
     } else if(this._bed){
       this._drop(this._bed.entry);
       this._bed = null;
     }
+  };
+
+  //WHICH WATER the camera is under (2026-11-21, WaterSounds underwater clips): a lake, the sea or a
+  //river sound different from inside. Read off the strongest water voice around (its gain over its
+  //distance): K = 1 lake (lap), 2 sea (surf), 3 river (trickle … fall), and L = that water's own
+  //level driver (W for lap and surf, v for moving water). The bed's clip variants are tagged the same
+  //way (WS_CLIPS.underwater) and RecipeBank picks the nearest. Nothing around: a calm lake.
+  var BED_KIND = { lap: 1, surf: 2, trickle: 3, creek: 3, river: 3, rapids: 3, fall: 3 };
+  WaterLayer.prototype._bedKind = function(drv){
+    var best = null, bs = 0;
+    for(var k in this.entries){
+      if(!this.entries.hasOwnProperty(k)) continue;
+      var e = this.entries[k], s = e.src, d = e.desc.drivers;
+      if(!BED_KIND[s.cls]) continue;
+      var sc = num(d.gain, 0) / Math.max(3, num(s.dist, 30));
+      if(sc > bs){ bs = sc; best = e; }
+    }
+    if(!best){ drv.K = 1; drv.L = 0.03; return drv; }
+    var c = best.src.cls, bd = best.desc.drivers;
+    drv.K = BED_KIND[c];
+    drv.L = (c === 'lap' || c === 'surf') ? num(bd.W, 0.03) : num(bd.v, 0.5);
+    return drv;
   };
 
   //--- splashes ----------------------------------------------------------------------------

@@ -145,7 +145,7 @@ Echo.core.worklet.recipeBankModule = function(G){
 
   //What about a layer needs a NEW layer object to change (everything else glides).
   function specSig(s){
-    return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter +
+    return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + (s.play === 'loop' ? '@loop' : '') + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter +
            (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : '');
   }
 
@@ -224,6 +224,7 @@ Echo.core.worklet.recipeBankModule = function(G){
     }
     var L = {
       clip: spec.clip || null, gA: null, gB: null, gCur: -1, gPhase: 0, rateC: 1,
+      play: spec.play === 'loop' ? 'loop' : 'walk', lpos: -1, prev: null,
       sig: specSig(spec),
       car: this.carrier(c), pos: Math.random() * this.sr * CARRIER_SEC,
       step: 0.97 + Math.random() * 0.06,
@@ -269,12 +270,16 @@ Echo.core.worklet.recipeBankModule = function(G){
     } else if(m.t === 'clip'){
       //{ name, pcm Float32Array (RMS-normalised), grainN, hopN (samples at this rate), count, k, nb Int16Array, wt Uint8Array }
       this.clips = this.clips || {};
+      if(m.loop){ this.clips[m.name] = { pcm: m.pcm, loop: true }; return; }
       var w = new Float32Array(m.grainN);
       //EQUAL-POWER grain window (sine = √periodic-Hann: w_A² + w_B² = 1 at hop N/2). The walk joins
       //grains from DIFFERENT places, which are uncorrelated, so power — not amplitude — must be kept
       //constant across each overlap; a Hann (amplitude-complementary) window lost ~1.25 dB there.
       for(i = 0; i < m.grainN; i++) w[i] = Math.sin(Math.PI * i / m.grainN);
       this.clips[m.name] = { pcm: m.pcm, grainN: m.grainN, hopN: m.hopN, count: m.count, k: m.k, nb: m.nb, wt: m.wt, win: w };
+    } else if(m.t === 'unclip'){
+      //RecipeBank evicts a clip no voice has used for a while (a 60 s loop is ~11 MB of float PCM).
+      if(this.clips) delete this.clips[m.name];
     } else if(m.t === 'clear'){
       this.voices.clear();
     } else if(m.t === 'stop'){
@@ -294,6 +299,11 @@ Echo.core.worklet.recipeBankModule = function(G){
       var s = specs[i], have = V.layers[i];
       if(have && have.sig === specSig(s)){ out.push(have); continue; }
       var L = this._layer(s, have);
+      if(have && have.clip && have.play === 'loop' && L.play === 'loop' && have.clip !== L.clip && have.lpos >= 0){
+        //A VARIANT switch: the old loop fades out under the new one (see LOOP CLIPS), at its level.
+        L.prev = { clip: have.clip, pos: have.lpos, t: 0 };
+        L.amp = have.amp; L.tAmp = have.tAmp; L.rateC = have.rateC;
+      }
       if(s.group && L.mod){
         if(groups[s.group] === undefined) groups[s.group] = Math.random() * MOD_SR * MOD_SEC;
         L.mpos = groups[s.group];
@@ -398,7 +408,7 @@ Echo.core.worklet.recipeBankModule = function(G){
         var C = L.clip && self.clips ? self.clips[L.clip] : null, cb = null;
         if(L.clip){
           if(!C) continue;                                   //not loaded yet: silent (fallback layers cover it)
-          cb = self._clipBlock(L, C, n);
+          cb = L.play === 'loop' ? self._loopBlock(L, C, n) : self._clipBlock(L, C, n);
         }
         var car = L.car, cl = car ? car.length : 1, pos = L.pos, step = L.step, bq = L.bq;
         var mod = L.mod, ml = mod ? mod.length : 0, mpos = L.mpos, mstep = modStep0 * L.rate;
@@ -524,6 +534,46 @@ Echo.core.worklet.recipeBankModule = function(G){
       }
     }
     live.length = keep;
+  };
+
+  //=== LOOP CLIPS (WaterSounds, 2026-11-21) ===================================================
+  //A `play: 'loop'` clip is a seamless loop (60 s, its end crossfaded into its start when it was
+  //made) whose structure IS the sound: whole waves running up and draining back, simulation-timed.
+  //A grain walk would shred it into the short-cut texture that sounded like "a hand stirring
+  //water", so it is read straight through, wrapping, from a random start per voice (two voices on
+  //one clip do not phase). When the bank switches the layer to another VARIANT (the drivers moved:
+  //more wind, a faster stream) the old clip keeps playing under the new one and the two cross
+  //over LOOP_XF_SEC, equal power (different recordings are uncorrelated).
+  var LOOP_XF_SEC = 2.0;
+  Bank.prototype._loopBlock = function(L, C, n){
+    var out = L.cbuf && L.cbuf.length >= n ? L.cbuf : (L.cbuf = new Float32Array(Math.max(n, 128)));
+    var pcm = C.pcm, P = pcm.length, j;
+    L.rateC += ((L.tRateC || 1) - L.rateC) * 0.05;
+    var r = L.rateC > 0.5 ? (L.rateC < 2 ? L.rateC : 2) : 0.5;
+    if(L.lpos < 0) L.lpos = Math.random() * P;
+    var pos = L.lpos;
+    for(j = 0; j < n; j++){
+      var ip = pos | 0, fr = pos - ip, a = pcm[ip], b = pcm[ip + 1 < P ? ip + 1 : 0];
+      out[j] = a + (b - a) * fr;
+      pos += r; if(pos >= P) pos -= P;
+    }
+    L.lpos = pos;
+    var V = L.prev;
+    if(V){
+      var Cp = this.clips && this.clips[V.clip], XF = LOOP_XF_SEC * this.sr;
+      if(!Cp || V.t >= XF){ L.prev = null; }
+      else {
+        var pp = Cp.pcm, Pp = pp.length, q = V.pos;
+        for(j = 0; j < n; j++){
+          var th = Math.min(1, (V.t + j) / XF) * Math.PI / 2;
+          var iq = q | 0, fq = q - iq, c0 = pp[iq], c1 = pp[iq + 1 < Pp ? iq + 1 : 0];
+          out[j] = out[j] * Math.sin(th) + (c0 + (c1 - c0) * fq) * Math.cos(th);
+          q += r; if(q >= Pp) q -= Pp;
+        }
+        V.pos = q; V.t += n;
+      }
+    }
+    return out;
   };
 
   //One block of a clip layer's grain walk into a scratch buffer: two half-overlapped Hann grains,

@@ -526,4 +526,17 @@ test('surf lines are power-normalised at the bundle\'s reference length', () => 
   eq(r.water.entries['s:2:0'].entry.sourceRefLength, WT.bundle.ref.A);
 });
 
+test('underwater bed: which water the camera is under picks the clip set (K) and its level (L)', () => {
+  const r = rig(new OfflineAudioContext(2, SR, SR)), drv = {};
+  r.water._bedKind(drv); eq(drv.K, 1, 'nothing around: a calm lake'); approx(drv.L, 0.03, 1e-9);
+  r.water.entries = {
+    a: { src: { cls: 'lap', dist: 40 }, desc: { drivers: { gain: 1, W: 0.02 } } },
+    b: { src: { cls: 'surf', dist: 10 }, desc: { drivers: { gain: 1, W: 1.4 } } },
+    c: { src: { cls: 'creek', dist: 200 }, desc: { drivers: { gain: 1, v: 1.1 } } }
+  };
+  r.water._bedKind(drv); eq(drv.K, 2, 'the sea, nearest and loud'); approx(drv.L, 1.4, 1e-9, 'its breaker height');
+  r.water.entries.c.src.dist = 2;
+  r.water._bedKind(drv); eq(drv.K, 3, 'a river right here'); approx(drv.L, 1.1, 1e-9, 'its speed');
+});
+
 done();

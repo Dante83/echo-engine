@@ -196,7 +196,7 @@ Echo.core.texture = Echo.core.texture || {};
     out = out || {};
     var silent = layer.mute || (soloing && !layer.solo);
     out.amp = silent ? 0 : WT.ampOf(layer, recipe, drv, bundle);
-    if(layer.clip){
+    if(layer.clip || layer.clips){
       //Clip: fc/q only matter if it has a filter; wobRate carries the PLAYBACK RATE.
       out.fc = WT.fcOf(layer, drv, bundle);
       out.q = clamp(num(layer.q, 0.7), 0.0001, 60);

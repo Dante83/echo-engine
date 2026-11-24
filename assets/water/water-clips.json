@@ -1,0 +1,546 @@
+{
+ "version": 1,
+ "sampleRate": 48000,
+ "clips": {
+  "ws_lake_01": {
+   "url": "ws_lake_01.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -33.2,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_01": {
+   "url": "ws_ocean_01.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -33,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_02": {
+   "url": "ws_lake_02.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -32.4,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_02": {
+   "url": "ws_ocean_02.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -31.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_03": {
+   "url": "ws_lake_03.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -31.4,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_03": {
+   "url": "ws_ocean_03.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -30.9,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_04": {
+   "url": "ws_lake_04.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -30.5,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_04": {
+   "url": "ws_ocean_04.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -29.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_05": {
+   "url": "ws_lake_05.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -30.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_05": {
+   "url": "ws_ocean_05.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -28.5,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_06": {
+   "url": "ws_lake_06.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -30.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_06": {
+   "url": "ws_ocean_06.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -27.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_07": {
+   "url": "ws_lake_07.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -29.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_07": {
+   "url": "ws_ocean_07.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -27.3,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_08": {
+   "url": "ws_lake_08.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -29.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_08": {
+   "url": "ws_ocean_08.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -26.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_09": {
+   "url": "ws_lake_09.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -27.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_09": {
+   "url": "ws_ocean_09.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -23.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_10": {
+   "url": "ws_lake_10.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -26.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_10": {
+   "url": "ws_ocean_10.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -22.9,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_11": {
+   "url": "ws_lake_11.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -26.4,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_11": {
+   "url": "ws_ocean_11.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -22,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_12": {
+   "url": "ws_lake_12.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -23.2,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_12": {
+   "url": "ws_ocean_12.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -21.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_13": {
+   "url": "ws_lake_13.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -22.3,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_13": {
+   "url": "ws_ocean_13.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -20.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_14": {
+   "url": "ws_lake_14.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -21.4,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_14": {
+   "url": "ws_ocean_14.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -19.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_lake_15": {
+   "url": "ws_lake_15.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -20.6,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_ocean_15": {
+   "url": "ws_ocean_15.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -19,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_01": {
+   "url": "ws_river_01.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -33.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_02": {
+   "url": "ws_river_02.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -33.2,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_03": {
+   "url": "ws_river_03.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -32,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_04": {
+   "url": "ws_river_04.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -30.9,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_05": {
+   "url": "ws_river_05.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -30.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_06": {
+   "url": "ws_river_06.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -28.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_07": {
+   "url": "ws_river_07.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -27.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_08": {
+   "url": "ws_river_08.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -25.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_09": {
+   "url": "ws_river_09.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -24.6,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_10": {
+   "url": "ws_river_10.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -23.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_11": {
+   "url": "ws_river_11.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -22.6,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_12": {
+   "url": "ws_river_12.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -21.1,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_13": {
+   "url": "ws_river_13.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -19.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_14": {
+   "url": "ws_river_14.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -18.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_river_15": {
+   "url": "ws_river_15.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -18.4,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_lake_01": {
+   "url": "ws_under_lake_01.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -32.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_lake_04": {
+   "url": "ws_under_lake_04.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -30.2,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_lake_08": {
+   "url": "ws_under_lake_08.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -26.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_lake_12": {
+   "url": "ws_under_lake_12.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -23.3,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_lake_15": {
+   "url": "ws_under_lake_15.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -20.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_ocean_01": {
+   "url": "ws_under_ocean_01.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -29.4,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_ocean_04": {
+   "url": "ws_under_ocean_04.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -28.2,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_ocean_08": {
+   "url": "ws_under_ocean_08.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -24.8,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_ocean_12": {
+   "url": "ws_under_ocean_12.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -21.4,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_ocean_15": {
+   "url": "ws_under_ocean_15.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -18.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_river_01": {
+   "url": "ws_under_river_01.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -30.9,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_river_04": {
+   "url": "ws_under_river_04.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -29.9,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_river_08": {
+   "url": "ws_under_river_08.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -25.7,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_river_12": {
+   "url": "ws_under_river_12.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -21.9,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  },
+  "ws_under_river_15": {
+   "url": "ws_under_river_15.m4a",
+   "loop": true,
+   "seconds": 60.01,
+   "rmsDb": -18.9,
+   "source": "WaterSounds: freesound CC0 recordings (318064, 253607, 576051, 755303, 575902, 574546, 363120, 231536, 514683, 437318, 506429, 420557, 261225, 699479, 437014, 607824, 636069, 383732, 179927, 707574) cut and timed by Blender Mantaflow sims, FluidSound coupled-bubble detail (Xue et al. 2023)",
+   "license": "CC0",
+   "ship": true
+  }
+ }
+}

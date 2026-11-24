@@ -183,7 +183,7 @@ Echo.core.texture = Echo.core.texture || {};
 
   //What, about a layer, needs NEW NODES to change (everything else is a param glide).
   function signature(L){
-    if(L.events || L.clip) return 'events';            //bank-only layers (events, recorded clips): silent here
+    if(L.events || L.clip || L.clips) return 'events';  //bank-only layers (events, recorded clips, clip variants): silent here
     var f = L.flutter, w = L.wobble;
     var fs = f && +f.depth > 0 ? ('f' + Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10)) : '-';
     var ws = w && +w.cents > 0 ? 'w' : '-';

@@ -48,10 +48,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
   function num(v, d){ v = +v; return (v === v && v !== Infinity && v !== -Infinity) ? v : d; }
 
-  function signatureOf(L){
+  //`clipName`: the clip this layer plays now — L.clip, or for a VARIANT layer (L.clips) the one the
+  //bank picked for this voice's drivers (see VARIANTS below).
+  function signatureOf(L, clipName){
     var f = L.flutter, w = L.wobble, E = L.events;
-    if(L.clip){
-      return { kind: 'noise', clip: String(L.clip), colour: 'white', filter: L.filter || 'none',
+    if(L.clip || L.clips){
+      return { kind: 'noise', clip: String(clipName || L.clip || ''), play: L.play === 'loop' ? 'loop' : undefined,
+               colour: 'white', filter: L.filter || 'none',
                sharp: f && +f.depth > 0 ? Math.round(Math.max(0, Math.min(1, +f.sharp || 0)) * 10) : -1, wob: false,
                group: f && +f.depth > 0 && f.group ? String(f.group) : undefined };
     }
@@ -69,7 +72,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       filter: L.filter || 'bandpass'
     };
   }
-  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
+  function sigKey(s){ return (s.kind || 'noise') + '|' + (s.clip ? 'clip:' + s.clip + (s.play === 'loop' ? '@loop' : '') + '|' : '') + s.colour + '|' + s.sharp + '|' + (s.wob ? 'w' : '-') + '|' + s.filter + (s.group ? '|g:' + s.group : '') + (s.ev ? '|' + JSON.stringify(s.ev) : ''); }
 
   //opts: { voices, direct, buses, moduleUrl (else a Blob URL of the module), destinationBuses }
   function RecipeBank(ctx, buses, opts){
@@ -183,13 +186,22 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       return Promise.all([
         fetch(base + e.url).then(function(r){ if(!r.ok) throw new Error(e.url + ' ' + r.status); return r.arrayBuffer(); })
           .then(function(buf){ return self.ctx.decodeAudioData(buf); }),
+        e.loop || !e.grain ? null :
         fetch(base + e.grain).then(function(r){ if(!r.ok) throw new Error(e.grain + ' ' + r.status); return r.json(); })
       ]);
     }).then(function(res){
       var ab = res[0], g = res[1], sr = self.ctx.sampleRate, n = ab.length, pcm = new Float32Array(n), ch, i;
       for(ch = 0; ch < ab.numberOfChannels; ch++){ var d = ab.getChannelData(ch); for(i = 0; i < n; i++) pcm[i] += d[i] / ab.numberOfChannels; }
+      if(!g){ pcm = RecipeBank.loopSeam(pcm, sr); n = pcm.length; }
       var ss = 0; for(i = 0; i < n; i++) ss += pcm[i] * pcm[i];
       var k = 0.25 / (Math.sqrt(ss / n) || 1); for(i = 0; i < n; i++) pcm[i] *= k;
+      if(!self.node) throw new Error('bank not built');
+      if(!g){   //a LOOP clip: played straight through (worklet LOOP CLIPS), no grain map
+        if(C[name] !== 'loading') return;                    //evicted while it loaded
+        self.node.port.postMessage({ t: 'clip', name: name, pcm: pcm, loop: true }, [pcm.buffer]);
+        C[name] = 'ready';
+        return;
+      }
       var nbB = b64(g.neighbours), nb = new Int16Array(nbB.buffer, nbB.byteOffset, nbB.byteLength >> 1), wt = b64(g.weights);
       var grainN = Math.max(64, Math.round(sr * g.grainMs / 1000)); grainN += grainN & 1;
       var hopN = Math.round(sr * g.hopMs / 1000);
@@ -202,11 +214,93 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     });
     return C[name];
   };
+  //A LOOP clip was made seamless (its end crossfaded into its start), but AAC adds encoder priming
+  //(near-silence) at the head and padding at the tail, and browsers differ on trimming them. So: cut
+  //the near-silent edges, then fold the last 50 ms over the first 50 ms (equal power: what follows
+  //the end is, by construction, what the start holds), so the wrap is smooth whatever survived.
+  RecipeBank.loopSeam = function(pcm, sr){
+    var n = pcm.length, a = 0, b = n, pk = 0, i;
+    for(i = 0; i < n; i++){ var v = pcm[i] < 0 ? -pcm[i] : pcm[i]; if(v > pk) pk = v; }
+    var floor = pk * 1e-4;
+    while(a < n && Math.abs(pcm[a]) <= floor) a++;
+    while(b > a && Math.abs(pcm[b - 1]) <= floor) b--;
+    var X = Math.min(Math.round(0.05 * sr), (b - a) >> 2);
+    if(X < 16) return pcm.subarray(a, b).slice();
+    var out = pcm.slice(a, b - X), L = out.length;
+    for(i = 0; i < X; i++){
+      var th = (i + 0.5) / X * Math.PI / 2;
+      out[i] = out[i] * Math.sin(th) + pcm[b - X + i] * Math.cos(th);
+    }
+    return out;
+  };
+
   //Are all of this recipe's clips ready? (Kicks off loading on first ask.)
   RecipeBank.prototype._clipsReady = function(recipe){
     var L = (recipe && recipe.layers) || [], ok = true;
     for(var i = 0; i < L.length; i++) if(L[i] && L[i].clip && this._ensureClip(L[i].clip) !== 'ready') ok = false;
     return ok;
+  };
+
+  //--- VARIANTS (WaterSounds clip sets, 2026-11-21) ------------------------------------------
+  //A layer may carry `clips: [{ name, at: { driver: value, … } }, …]` and `select: { driver: weight }`:
+  //a set of recordings of the same water at different strengths (a lake at 1…8 m/s wind, surf by
+  //breaker height, a stream by speed). Each voice plays the one NEAREST its own drivers, distance
+  //Σ weight·|ln(driver / at)| (log: wave height and flow speed are ratio scales). Hysteresis: the
+  //voice stays on its clip until another is VARIANT_HYST nearer, so a driver sitting between two
+  //clips does not flip them. A clip is loaded on demand; until the nearest is ready the voice stays
+  //on what it has (the worklet crosses old → new over 2 s when it switches).
+  var VARIANT_HYST = 0.15;
+  var VARIANT_EPS = 1e-4;
+  var MAX_LOOP_CLIPS = 8;          //decoded loops kept per bank (each ~11 MB); least recently used go
+  var CLIP_IDLE_SEC = 20;
+  function variantDist(at, drv, sel){
+    var d = 0, k, w;
+    for(k in sel){
+      if(!sel.hasOwnProperty(k) || at[k] === undefined) continue;
+      w = +sel[k] || 0;
+      d += w * Math.abs(Math.log((Math.max(0, num(drv[k], 0)) + VARIANT_EPS) / (Math.max(0, +at[k]) + VARIANT_EPS)));
+    }
+    return d;
+  }
+  RecipeBank.variantDist = variantDist;
+  //The clip a record's layer `li` plays now (and kick off loading the one it should play).
+  RecipeBank.prototype._variant = function(r, L, li){
+    var V = L.clips, drv = r.desc.drivers || {}, sel = L.select || {}, i, best = -1, bd = Infinity;
+    if(!V || !V.length) return null;
+    var cur = (r.vars || (r.vars = {}))[li];
+    var cd = Infinity;
+    for(i = 0; i < V.length; i++){
+      var d = variantDist(V[i].at || {}, drv, sel);
+      if(d < bd){ bd = d; best = i; }
+      if(V[i].name === cur) cd = d;
+    }
+    var want = V[best].name;
+    if(cur && cur !== want && cd - bd < VARIANT_HYST) want = cur;          //hysteresis
+    var st = this._ensureClip(want);
+    if(st !== 'ready' && cur && this._ensureClip(cur) === 'ready') want = cur;   //wait for it to load
+    r.vars[li] = want;
+    (this._clipUse || (this._clipUse = {}))[want] = this.ctx.currentTime;
+    return want;
+  };
+  //The clip names a record's layers play now (null for non-clip layers).
+  RecipeBank.prototype._clipNames = function(r){
+    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [];
+    for(var i = 0; i < L.length; i++) out.push(L[i].clips ? this._variant(r, L[i], i) : (L[i].clip || null));
+    return out;
+  };
+  //Drop decoded loop clips nobody has played for a while, beyond MAX_LOOP_CLIPS.
+  RecipeBank.prototype._evictClips = function(){
+    var C = this._clips, U = this._clipUse, now = this.ctx.currentTime, loaded = [], k;
+    if(!C || !U) return;
+    for(k in U) if(U.hasOwnProperty(k) && C[k] === 'ready') loaded.push(k);
+    if(loaded.length <= MAX_LOOP_CLIPS) return;
+    loaded.sort(function(a, b){ return U[a] - U[b]; });
+    for(var i = 0; i < loaded.length - MAX_LOOP_CLIPS; i++){
+      k = loaded[i];
+      if(now - U[k] < CLIP_IDLE_SEC) break;
+      delete C[k]; delete U[k];
+      if(this.node) this.node.port.postMessage({ t: 'unclip', name: k });
+    }
   };
 
   RecipeBank.prototype.has = function(id){ return !!this.records[id]; };
@@ -262,8 +356,9 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   };
 
   RecipeBank.prototype._layerSpecs = function(r){
-    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], key = '';
-    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i]); out.push(s); key += sigKey(s) + ';'; }
+    var L = (r.desc.recipe && r.desc.recipe.layers) || [], out = [], key = '', names = this._clipNames(r);
+    r._names = names;
+    for(var i = 0; i < L.length; i++){ var s = signatureOf(L[i], names[i]); out.push(s); key += sigKey(s) + ';'; }
     return { specs: out, key: key };
   };
 
@@ -318,8 +413,14 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var bundle = M.bundle, solo = M.soloing(recipe);
       //FALLBACK: a recipe with clips plays its clip layers once they are all ready, and its
       //`fallbackOnly` layers until then (or for good, if one failed). The worklet smooths the swap.
-      var hasClip = false; for(var hc = 0; hc < L.length; hc++) if(L[hc].clip){ hasClip = true; break; }
-      var clipsOn = hasClip && this._clipsReady(recipe);
+      var hasClip = false, clipsOn = true, nm = r._names || [];
+      for(var hc = 0; hc < L.length; hc++){
+        if(!L[hc].clip && !L[hc].clips) continue;
+        hasClip = true;
+        var cn = nm[hc] || L[hc].clip;
+        if(!cn || this._ensureClip(cn) !== 'ready') clipsOn = false;
+      }
+      clipsOn = hasClip && clipsOn;
       //Pan: equal power between the two nearest buses. Continuous across a bus boundary
       //(wB → 1 there, and becomes the next pair's wA = 1), which the worklet relies on.
       var az = Math.atan2(r.x, -r.z); if(az < 0) az += TAU2;
@@ -330,7 +431,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var p = o + H;
       for(var l = 0; l < L.length; l++, p += P){
         M.targets(L[l], recipe, drv, bundle, solo, t);
-        if(hasClip && (L[l].fallbackOnly ? clipsOn : (L[l].clip && !clipsOn))) t.amp = 0;
+        if(hasClip && (L[l].fallbackOnly ? clipsOn : ((L[l].clip || L[l].clips) && !clipsOn))) t.amp = 0;
         buf[p] = num(t.amp, 0); buf[p + 1] = num(t.fc, 1000); buf[p + 2] = num(t.q, 0.7);
         buf[p + 3] = num(t.amp, 0) * num(t.depth, 0); buf[p + 4] = num(t.rate, 1);
         buf[p + 5] = num(t.cents, 0); buf[p + 6] = num(t.wobRate, 0.3);
@@ -342,6 +443,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.node.port.postMessage({ batch: batch }, [buf.buffer]);
     this.renderedCount = rendered.length;
     this.recordCount = recs.length;
+    this._evictClips();
   };
 
   RecipeBank.prototype._assignDirect = function(recs, now){

@@ -396,10 +396,33 @@ Echo.runtime = Echo.runtime || {};
         this.adapter.extraEmitters.push(entry);
       }
       this._bed.desc.drivers.gain = amt * this.gain;
+      this._bedKind(this._bed.desc.drivers);
     } else if(this._bed){
       this._drop(this._bed.entry);
       this._bed = null;
     }
+  };
+
+  //WHICH WATER the camera is under (2026-11-21, WaterSounds underwater clips): a lake, the sea or a
+  //river sound different from inside. Read off the strongest water voice around (its gain over its
+  //distance): K = 1 lake (lap), 2 sea (surf), 3 river (trickle … fall), and L = that water's own
+  //level driver (W for lap and surf, v for moving water). The bed's clip variants are tagged the same
+  //way (WS_CLIPS.underwater) and RecipeBank picks the nearest. Nothing around: a calm lake.
+  var BED_KIND = { lap: 1, surf: 2, trickle: 3, creek: 3, river: 3, rapids: 3, fall: 3 };
+  WaterLayer.prototype._bedKind = function(drv){
+    var best = null, bs = 0;
+    for(var k in this.entries){
+      if(!this.entries.hasOwnProperty(k)) continue;
+      var e = this.entries[k], s = e.src, d = e.desc.drivers;
+      if(!BED_KIND[s.cls]) continue;
+      var sc = num(d.gain, 0) / Math.max(3, num(s.dist, 30));
+      if(sc > bs){ bs = sc; best = e; }
+    }
+    if(!best){ drv.K = 1; drv.L = 0.03; return drv; }
+    var c = best.src.cls, bd = best.desc.drivers;
+    drv.K = BED_KIND[c];
+    drv.L = (c === 'lap' || c === 'surf') ? num(bd.W, 0.03) : num(bd.v, 0.5);
+    return drv;
   };
 
   //--- splashes ----------------------------------------------------------------------------

@@ -1,6 +1,9 @@
 //breakwater/clips/make-clips.js — the RECORDED WATER BEDS: cut, encode and grain-analyse each recording.
 //
-//   node make-clips.js [sources.json]     (needs ffmpeg on PATH)
+//   node make-clips.js [sources.json …]   (needs ffmpeg on PATH; several files merge into one manifest)
+//
+//LOOP CLIPS (`loop: true`, WaterSounds/export_echo.py → watersounds.json): already seamless loops whose
+//structure is the sound, played straight through by the bank (not a grain walk). No fades, no grain map.
 //
 //For every clip in sources.json: cut `start`…`start+seconds` from the source, mono, 48 kHz, gently faded
 //at both ends, encoded to AAC (.m4a — decodeAudioData reads it in every browser) at 96 kb/s into
@@ -19,17 +22,29 @@ new Function('ALand', 'window', fs.readFileSync(LAND, 'utf8'))(ALand, {});
 const TA = ALand.runtime.TextureAnalysis;
 if(!TA || !TA.analyseGrain) throw new Error('TextureAnalysis did not load from ' + LAND);
 const SR = 48000;
-const src = JSON.parse(fs.readFileSync(process.argv[2] || path.join(__dirname, 'sources.json'), 'utf8'));
+const files = process.argv.length > 2 ? process.argv.slice(2) : [path.join(__dirname, 'sources.json')];
+const src = { clips: {} }, srcDir = {};
+for(const f of files){
+  const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+  for(const [k, v] of Object.entries(j.clips)){ src.clips[k] = v; srcDir[k] = path.dirname(path.resolve(f)); }
+}
 const manifest = { version: 1, sampleRate: SR, clips: {} };
 fs.mkdirSync(OUT, { recursive: true });
 for(const [name, c] of Object.entries(src.clips)){
   const m4a = path.join(OUT, name + '.m4a');
   const fade = Math.min(0.5, c.seconds / 10);
-  cp.execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', String(c.start), '-t', String(c.seconds), '-i', path.resolve(__dirname, c.source),
-    '-ac', '1', '-ar', String(SR), '-af', `afade=t=in:d=${fade},afade=t=out:st=${c.seconds - fade}:d=${fade}`,
-    '-c:a', 'aac', '-b:a', '96k', m4a]);
+  const af = c.loop ? [] : ['-af', `afade=t=in:d=${fade},afade=t=out:st=${c.seconds - fade}:d=${fade}`];
+  cp.execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', String(c.start), '-t', String(c.seconds), '-i', path.resolve(srcDir[name], c.source),
+    '-ac', '1', '-ar', String(SR), ...af, '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', m4a]);
   const raw = cp.execFileSync('ffmpeg', ['-v', 'error', '-i', m4a, '-ac', '1', '-ar', String(SR), '-f', 'f32le', '-'], { maxBuffer: 1 << 28 });
   const pcm = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4);
+  if(c.loop){
+    let s = 0; for(let i = 0; i < pcm.length; i++) s += pcm[i] * pcm[i];
+    manifest.clips[name] = { url: name + '.m4a', loop: true, seconds: +(pcm.length / SR).toFixed(2),
+      rmsDb: +(10 * Math.log10(s / pcm.length)).toFixed(1), source: c.credit, license: c.license, ship: c.license === 'CC0' };
+    console.log(name.padEnd(18), (fs.statSync(m4a).size / 1024).toFixed(0).padStart(5) + ' kB', '  loop', manifest.clips[name].rmsDb + ' dBFS', c.license);
+    continue;
+  }
   const g = TA.analyseGrain(pcm, SR, {});
   if(!g) throw new Error(name + ': too short for a grain graph');
   fs.writeFileSync(path.join(OUT, name + '.grain.json'), JSON.stringify(TA.serialize(g)));
