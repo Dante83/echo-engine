@@ -311,7 +311,14 @@ Echo.core.texture.WATER_RECIPES = {
       //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
       //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
       //play only while it loads (fallbackOnly).
-      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.lap, select: { W: 1 }, play: 'loop', filter: 'none', level: -20.2, amp: { A: 0.5, W: 0.5 } },
+      //LOUDNESS AND PICK, 2026-11-24 ("I can't hear them"): the bed's W law was measured from the bundle's
+      //1 m breaker, so a lake's centimetre chop sat ~40 dB under a beach and ~7 dB under a creek: inaudible.
+      //ampRef W 0.1 measures it from a lake's own scale instead (+10 dB, about level with a creek). And the
+      //recordings are tagged by the WIND they were made at (W = 0.0144 × 1…8 m/s), not by wave height, so
+      //they are picked by WaterLayer's `Ws` (the wind on that bank in the same units); by the computed
+      //wave height (a few mm to 3 cm) every lake sat on the two calmest recordings.
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.lap.map(function(c){ return { name: c.name, at: { Ws: c.at.W } }; }),
+        select: { Ws: 1 }, play: 'loop', filter: 'none', level: -20.2, amp: { A: 0.5, W: 0.5 }, ampRef: { W: 0.1 } },
       //Round 5: rounder and quieter. A white 1.1 kHz slap on a fast clock was a patter.
       { fallbackOnly: true, id: 'slap',    noise: 'pink',  filter: 'bandpass', fc: 750, q: 1.2, level: -8,
         amp: { A: 0.5, W: 0.5, S: 1 }, pitch: { W: -0.1 },

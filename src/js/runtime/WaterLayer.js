@@ -95,6 +95,8 @@ Echo.runtime = Echo.runtime || {};
   //A lee beach still gets waves (refraction, diffraction, the swell that is not the wind sea).
   //0.3 → a lee beach sits ~5 dB under the windward one, not silent.
   var LEE_EXPOSURE = 0.3;
+  //The WaterSounds lake recordings' tag per m/s of wind (lake_01 … lake_15 = 1 … 8 m/s).
+  var LAKE_WS_PER_MS = 0.01444;
 
   //THE OPEN SEA. Four voices on a ring (decorrelated recordings all round you make a field diffuse
   //instead of a speaker; four, not the prototype's six, under the page's voice cap that wind, rivers
@@ -185,6 +187,10 @@ Echo.runtime = Echo.runtime || {};
       if(lx || lz){ le = -(lx * this.windToX + lz * this.windToZ); le = le > LEE_EXPOSURE ? le : LEE_EXPOSURE; }
       drv.W = Math.max(0.004, hs * Math.sqrt(le));
       drv.T = Math.max(0.25, tp);
+      //Ws: what the lake's RECORDINGS are picked by, the wind they were made at, in their own units
+      //(W = 0.0144 per m/s, 1…8 m/s). The wind on this bank: × √exposure (a lee bank is calmer), and
+      //gently × fetch (a pond in a 7 m/s wind is not a big lake in one): (F / 200 m)^0.2, 0.6…1.2.
+      drv.Ws = LAKE_WS_PER_MS * U * Math.sqrt(le) * Math.max(0.6, Math.min(1.2, Math.pow(Fm / 200, 0.2)));
     } else if(s.cls === 'surf'){
       //Breaker height at THIS beach: the deep-water Hs, scaled the way a-water scales its own
       //shore breakers (H ∝ √fDir) by how squarely the beach faces the waves. (nx, nz) is the

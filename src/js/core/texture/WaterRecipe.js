@@ -206,9 +206,18 @@ Echo.core.texture = Echo.core.texture || {};
     return clamp(num(f, WT.FC_MIN), WT.FC_MIN, WT.FC_MAX);
   };
 
+  //A layer's own references over the bundle's (`speedRef`, `ampRef`): a law measured against ITS
+  //water's typical scale (a lake's waves are centimetres, the bundle's W reference is a 1 m breaker).
+  function refOf(over, ref){
+    if(!over) return ref;
+    var o = {}, k;
+    for(k in ref) o[k] = ref[k];
+    for(k in over) o[k] = over[k];
+    return o;
+  }
   WT.ampOf = function(layer, recipe, drv, bundle){
     var a = dbToLin(layer.level) *
-            law(layer.amp, drv, bundle.ref) *
+            law(layer.amp, drv, refOf(layer.ampRef, bundle.ref)) *
             WT.onset(layer, drv, bundle.ref) *
             dbToLin(recipe.gain) *
             num(drv && drv.gain, 1);
@@ -232,9 +241,7 @@ Echo.core.texture = Echo.core.texture || {};
       //`speedRef` (2026-11-24): the layer's own reference for its speed law, over the bundle's. A
       //recorded bed's depth law is measured against ITS class's typical depth, so a trickle is not
       //always "shallower than 30 cm" and sped up, nor a river always slowed.
-      var sref = bundle.ref;
-      if(layer.speedRef){ sref = {}; for(var rk in bundle.ref) sref[rk] = bundle.ref[rk]; for(rk in layer.speedRef) sref[rk] = layer.speedRef[rk]; }
-      out.wobRate = clamp(law(layer.speed, drv, sref), 0.5, 2);
+      out.wobRate = clamp(law(layer.speed, drv, refOf(layer.speedRef, bundle.ref)), 0.5, 2);
       return out;
     }
     var ev = layer.events;

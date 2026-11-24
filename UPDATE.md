@@ -33,6 +33,10 @@
 
 **Unreleased**
 
+* Fixed **lakes too quiet to hear**: the lake shore's level was measured from the 1 m breaker the surf uses,
+  so a lake sat ~40 dB under a beach and under a creek. It is now measured from a lake's own scale (+10 dB:
+  a lake in a breeze is about as loud as a creek). And the lake recordings are picked by the wind they were
+  made at (1–8 m/s, the exposed bank windier than the lee), where they had all sat on the two calmest.
 * Added **blending between the recorded water variants**: every recorded bed (rivers, falls, surf, lake
   shores, the open sea, under the surface) plays its two nearest recordings at once, equal power, the
   second's share growing from nothing at a recording to half way between two. The drivers now sweep

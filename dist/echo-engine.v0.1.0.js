@@ -5994,9 +5994,18 @@ Echo.core.texture = Echo.core.texture || {};
     return clamp(num(f, WT.FC_MIN), WT.FC_MIN, WT.FC_MAX);
   };
 
+  //A layer's own references over the bundle's (`speedRef`, `ampRef`): a law measured against ITS
+  //water's typical scale (a lake's waves are centimetres, the bundle's W reference is a 1 m breaker).
+  function refOf(over, ref){
+    if(!over) return ref;
+    var o = {}, k;
+    for(k in ref) o[k] = ref[k];
+    for(k in over) o[k] = over[k];
+    return o;
+  }
   WT.ampOf = function(layer, recipe, drv, bundle){
     var a = dbToLin(layer.level) *
-            law(layer.amp, drv, bundle.ref) *
+            law(layer.amp, drv, refOf(layer.ampRef, bundle.ref)) *
             WT.onset(layer, drv, bundle.ref) *
             dbToLin(recipe.gain) *
             num(drv && drv.gain, 1);
@@ -6020,9 +6029,7 @@ Echo.core.texture = Echo.core.texture || {};
       //`speedRef` (2026-11-24): the layer's own reference for its speed law, over the bundle's. A
       //recorded bed's depth law is measured against ITS class's typical depth, so a trickle is not
       //always "shallower than 30 cm" and sped up, nor a river always slowed.
-      var sref = bundle.ref;
-      if(layer.speedRef){ sref = {}; for(var rk in bundle.ref) sref[rk] = bundle.ref[rk]; for(rk in layer.speedRef) sref[rk] = layer.speedRef[rk]; }
-      out.wobRate = clamp(law(layer.speed, drv, sref), 0.5, 2);
+      out.wobRate = clamp(law(layer.speed, drv, refOf(layer.speedRef, bundle.ref)), 0.5, 2);
       return out;
     }
     var ev = layer.events;
@@ -6381,7 +6388,14 @@ Echo.core.texture.WATER_RECIPES = {
       //WaterSounds loop clips (2026-11-21): the recorded, sim-timed bed. Variant by driver; level from
       //breakwater/clips/calibrate.js (as loud as the synthesis it replaces). The synthetic layers below
       //play only while it loads (fallbackOnly).
-      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.lap, select: { W: 1 }, play: 'loop', filter: 'none', level: -20.2, amp: { A: 0.5, W: 0.5 } },
+      //LOUDNESS AND PICK, 2026-11-24 ("I can't hear them"): the bed's W law was measured from the bundle's
+      //1 m breaker, so a lake's centimetre chop sat ~40 dB under a beach and ~7 dB under a creek: inaudible.
+      //ampRef W 0.1 measures it from a lake's own scale instead (+10 dB, about level with a creek). And the
+      //recordings are tagged by the WIND they were made at (W = 0.0144 × 1…8 m/s), not by wave height, so
+      //they are picked by WaterLayer's `Ws` (the wind on that bank in the same units); by the computed
+      //wave height (a few mm to 3 cm) every lake sat on the two calmest recordings.
+      { id: 'bed', clips: Echo.core.texture.WS_CLIPS.lap.map(function(c){ return { name: c.name, at: { Ws: c.at.W } }; }),
+        select: { Ws: 1 }, play: 'loop', filter: 'none', level: -20.2, amp: { A: 0.5, W: 0.5 }, ampRef: { W: 0.1 } },
       //Round 5: rounder and quieter. A white 1.1 kHz slap on a fast clock was a patter.
       { fallbackOnly: true, id: 'slap',    noise: 'pink',  filter: 'bandpass', fc: 750, q: 1.2, level: -8,
         amp: { A: 0.5, W: 0.5, S: 1 }, pitch: { W: -0.1 },
@@ -11003,6 +11017,8 @@ Echo.runtime = Echo.runtime || {};
   //A lee beach still gets waves (refraction, diffraction, the swell that is not the wind sea).
   //0.3 → a lee beach sits ~5 dB under the windward one, not silent.
   var LEE_EXPOSURE = 0.3;
+  //The WaterSounds lake recordings' tag per m/s of wind (lake_01 … lake_15 = 1 … 8 m/s).
+  var LAKE_WS_PER_MS = 0.01444;
 
   //THE OPEN SEA. Four voices on a ring (decorrelated recordings all round you make a field diffuse
   //instead of a speaker; four, not the prototype's six, under the page's voice cap that wind, rivers
@@ -11093,6 +11109,10 @@ Echo.runtime = Echo.runtime || {};
       if(lx || lz){ le = -(lx * this.windToX + lz * this.windToZ); le = le > LEE_EXPOSURE ? le : LEE_EXPOSURE; }
       drv.W = Math.max(0.004, hs * Math.sqrt(le));
       drv.T = Math.max(0.25, tp);
+      //Ws: what the lake's RECORDINGS are picked by, the wind they were made at, in their own units
+      //(W = 0.0144 per m/s, 1…8 m/s). The wind on this bank: × √exposure (a lee bank is calmer), and
+      //gently × fetch (a pond in a 7 m/s wind is not a big lake in one): (F / 200 m)^0.2, 0.6…1.2.
+      drv.Ws = LAKE_WS_PER_MS * U * Math.sqrt(le) * Math.max(0.6, Math.min(1.2, Math.pow(Fm / 200, 0.2)));
     } else if(s.cls === 'surf'){
       //Breaker height at THIS beach: the deep-water Hs, scaled the way a-water scales its own
       //shore breakers (H ∝ √fDir) by how squarely the beach faces the waves. (nx, nz) is the

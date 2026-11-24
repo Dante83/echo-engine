@@ -590,4 +590,18 @@ test('depth bends a river bed around its class\'s own depth: deeper is slower an
   approx(rate('surf', 0.3), 1, 1e-9, 'surf has no depth law');
 });
 
+test('lakes: picked by the wind their recordings were made at, and loud enough to hear (level with a creek)', () => {
+  const wl = new WaterLayer({ adapter: { extraEmitters: [] } });
+  const lap = (U, F, nx) => { wl.setWind({ speedMs: U, dirDeg: 270 }); return wl._drive({}, { cls: 'lap', A: 30, fetch: F, nx, nz: 0, gain: 1 }); };
+  const C = Echo.core.texture.WS_CLIPS.lap, nearest = (Ws) => C.reduce((b, c) => Math.abs(Math.log(Ws / c.at.W)) < Math.abs(Math.log(Ws / b.at.W)) ? c : b).name;
+  eq(nearest(lap(1, 200, -1).Ws), 'ws_lake_01', 'a breath of wind: the calmest');
+  eq(nearest(lap(4.5, 200, -1).Ws), 'ws_lake_08', 'exposed bank at 4.5 m/s: the 4.5 m/s recording');
+  ok(lap(7, 300, 1).Ws < 0.6 * lap(7, 300, -1).Ws, 'the lee bank is calmer');
+  const R = WT.recipeFor('lap'), amp = (d) => WT.targets(R.layers[0], R, d, WT.bundle, false, {}).amp;
+  const Rc = WT.recipeFor('creek'), creek = WT.targets(Rc.layers[0], Rc, { v: 0.6, d: 0.2, A: 30, gain: 1 }, WT.bundle, false, {}).amp;
+  const lake = amp(lap(4, 100, -1)) * 3 / 6, cr = creek * 4 / 6;          //each from 6 m, at its own ref distance
+  const dB = 20 * Math.log10(lake / cr);
+  ok(dB > -4 && dB < 8, 'a lake in a 4 m/s breeze is about as loud as a creek (' + dB.toFixed(1) + ' dB)');
+});
+
 done();
