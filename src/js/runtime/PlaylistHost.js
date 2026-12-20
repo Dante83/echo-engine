@@ -23,6 +23,9 @@
 //    prefetch(assetId)         → optional; ask the streamer to warm the next track
 //    coverageAt(maskId)        → 0..1 at the listener; > 0 means "in the region"
 //    durationOf(assetId)       → seconds, or 0 when unknown (undecoded, or a live stream)
+//    gainOf(assetId)           → optional; the clip's own loudness (assets[].gain), linear.
+//                                Multiplies the track volume, exactly as a placed emitter's
+//                                volume is folded by streaming.assetVolume
 //    publish(live)             → the live voice list, each tick (see `live` below)
 //  }
 //
@@ -109,6 +112,14 @@ Echo.runtime = Echo.runtime || {};
     return this;
   };
 
+  //Track volume × the clip's own loudness. Undefined when neither is stated, so a plain
+  //track's descriptor stays as small as it was.
+  PlaylistHost.prototype._volume = function(op){
+    var g = this.ports.gainOf ? this.ports.gainOf(op.assetId) : null;
+    if(g == null) return op.volume;
+    return (op.volume != null ? op.volume : 1) * g;
+  };
+
   //Rebuild the live descriptor list. Rebuilt rather than diffed: at most two voices per
   //playlist are ever sounding (the two crossfade slots), so there is nothing to save.
   PlaylistHost.prototype._publish = function(){
@@ -124,7 +135,8 @@ Echo.runtime = Echo.runtime || {};
           kind: 'area', id: L.voices[slot], assetId: d.assetId,
           maskId: pl.maskId, bedRadius: pl.bedRadius, dry: pl.dry, loop: false
         };
-        if(d.volume != null) e.volume = d.volume;
+        var vol = this._volume(d);
+        if(vol != null) e.volume = vol;
         if(d.playbackRate != null) e.playbackRate = d.playbackRate;
         out.push(e);
       }
@@ -177,7 +189,7 @@ Echo.runtime = Echo.runtime || {};
     L.voices[op.slot] = id;
     L.desc[op.slot] = op;
     if(p.play) p.play(id, buf, {
-      volume: op.volume, playbackRate: op.playbackRate, fadeInSec: op.fadeInSec,
+      volume: this._volume(op), playbackRate: op.playbackRate, fadeInSec: op.fadeInSec,
       maskId: op.maskId, bedRadius: op.bedRadius, dry: op.dry,
       //A sequenced track must NOT loop — looping is what `mix` beds do. A track that looped
       //here would never reach its own end and the playlist would never advance.

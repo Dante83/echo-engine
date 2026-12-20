@@ -294,6 +294,9 @@ Echo.runtime = Echo.runtime || {};
         spawn:     function(){},
         free:      function(){},
         resolve:   function(assetId){ return self._ecoResolve ? self._ecoResolve(assetId) : true; },
+        //This class holds no manifest, so the host sets `assetGain` (assetId → linear) to have
+        //each clip's own loudness applied to its one-shots.
+        gainOf:    function(assetId){ return self.assetGain ? self.assetGain(assetId) : null; },
         publish:   function(live){ self._ecoTransients = live; }
       }
     });

@@ -86,11 +86,14 @@ Echo.runtime = Echo.runtime || {};
       if(!buf && buf !== true) continue;
       var id = P.allocId ? P.allocId() : null;
       if(id == null) break;                  //voice budget spent for this frame
-      if(P.spawn) P.spawn(id, buf, { playbackRate: sp.playbackRate, volume: sp.volume });
+      //The clip's own loudness (assets[].gain), folded here as it is for placed emitters.
+      var cg = P.gainOf ? P.gainOf(sp.assetId) : null;
+      var vol = cg == null ? sp.volume : (sp.volume != null ? sp.volume : 1) * cg;
+      if(P.spawn) P.spawn(id, buf, { playbackRate: sp.playbackRate, volume: vol });
       this.live.push({
         id: id, assetId: sp.assetId, poolId: sp.poolId,
         age: 0, ttl: (buf && buf.duration) ? buf.duration + 0.05 : this.defaultTtl,
-        position: sp.position, volume: sp.volume, playbackRate: sp.playbackRate,
+        position: sp.position, volume: vol, playbackRate: sp.playbackRate,
         refDistance: sp.refDistance, maxDistance: sp.maxDistance, distanceModel: sp.distanceModel
       });
     }

@@ -63,6 +63,14 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   };
 
   //--- emitter factory from a manifest entry ---------------------------------
+  //A clip's authored loudness (assets[].gain, linear; 1 when unstated). Songs and scattered
+  //one-shots never pass through buildEmitter, so their hosts ask for it through a port.
+  SceneAdapter.prototype._assetGain = function(assetId){
+    var R = Echo.runtime && Echo.runtime.streaming;
+    if(!R || !R.assetVolume || !this.streamer || !this.streamer.assetIndex) return 1;
+    return R.assetVolume({ assetId: assetId }, this.streamer.assetIndex());
+  };
+
   SceneAdapter.prototype.buildEmitter = function(entry){
     //Delegates to the shared emitter factory so the adapter, the physics Worker, and
     //soundscape.json load all reconstruct emitters identically. id is assigned by the
@@ -195,6 +203,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
           spawn:     function(id, buf, o){ self.engine.spawn(id, buf, { playbackRate: o.playbackRate }); },
           free:      function(id){ self.engine.free(id); },
           resolve:   function(assetId){ return self._ecoResolve ? self._ecoResolve(assetId) : null; },
+          gainOf:    function(assetId){ return self._assetGain(assetId); },
           //oneShots stays the adapter's own list (update() resolves each into a slot), so
           //the emitter objects are rebuilt here from the host's live records.
           publish:   function(liveList){
@@ -261,6 +270,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
             self.playlistVoices = out;
           },
           resolve:   function(assetId){ return self.streamer ? self.streamer.cache.get(assetId) : null; },
+          gainOf:    function(assetId){ return self._assetGain(assetId); },
           prefetch:  function(assetId){ if(self.streamer) self.streamer.ensureAsset(assetId); },
           coverageAt: function(maskId){
             var set = self.maskSet || (self.streamer && self.streamer.masks);

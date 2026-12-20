@@ -8430,6 +8430,14 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   };
 
   //--- emitter factory from a manifest entry ---------------------------------
+  //A clip's authored loudness (assets[].gain, linear; 1 when unstated). Songs and scattered
+  //one-shots never pass through buildEmitter, so their hosts ask for it through a port.
+  SceneAdapter.prototype._assetGain = function(assetId){
+    var R = Echo.runtime && Echo.runtime.streaming;
+    if(!R || !R.assetVolume || !this.streamer || !this.streamer.assetIndex) return 1;
+    return R.assetVolume({ assetId: assetId }, this.streamer.assetIndex());
+  };
+
   SceneAdapter.prototype.buildEmitter = function(entry){
     //Delegates to the shared emitter factory so the adapter, the physics Worker, and
     //soundscape.json load all reconstruct emitters identically. id is assigned by the
@@ -8562,6 +8570,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
           spawn:     function(id, buf, o){ self.engine.spawn(id, buf, { playbackRate: o.playbackRate }); },
           free:      function(id){ self.engine.free(id); },
           resolve:   function(assetId){ return self._ecoResolve ? self._ecoResolve(assetId) : null; },
+          gainOf:    function(assetId){ return self._assetGain(assetId); },
           //oneShots stays the adapter's own list (update() resolves each into a slot), so
           //the emitter objects are rebuilt here from the host's live records.
           publish:   function(liveList){
@@ -8628,6 +8637,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
             self.playlistVoices = out;
           },
           resolve:   function(assetId){ return self.streamer ? self.streamer.cache.get(assetId) : null; },
+          gainOf:    function(assetId){ return self._assetGain(assetId); },
           prefetch:  function(assetId){ if(self.streamer) self.streamer.ensureAsset(assetId); },
           coverageAt: function(maskId){
             var set = self.maskSet || (self.streamer && self.streamer.masks);
@@ -9985,6 +9995,9 @@ Echo.runtime = Echo.runtime || {};
         spawn:     function(){},
         free:      function(){},
         resolve:   function(assetId){ return self._ecoResolve ? self._ecoResolve(assetId) : true; },
+        //This class holds no manifest, so the host sets `assetGain` (assetId → linear) to have
+        //each clip's own loudness applied to its one-shots.
+        gainOf:    function(assetId){ return self.assetGain ? self.assetGain(assetId) : null; },
         publish:   function(live){ self._ecoTransients = live; }
       }
     });
@@ -10233,11 +10246,14 @@ Echo.runtime = Echo.runtime || {};
       if(!buf && buf !== true) continue;
       var id = P.allocId ? P.allocId() : null;
       if(id == null) break;                  //voice budget spent for this frame
-      if(P.spawn) P.spawn(id, buf, { playbackRate: sp.playbackRate, volume: sp.volume });
+      //The clip's own loudness (assets[].gain), folded here as it is for placed emitters.
+      var cg = P.gainOf ? P.gainOf(sp.assetId) : null;
+      var vol = cg == null ? sp.volume : (sp.volume != null ? sp.volume : 1) * cg;
+      if(P.spawn) P.spawn(id, buf, { playbackRate: sp.playbackRate, volume: vol });
       this.live.push({
         id: id, assetId: sp.assetId, poolId: sp.poolId,
         age: 0, ttl: (buf && buf.duration) ? buf.duration + 0.05 : this.defaultTtl,
-        position: sp.position, volume: sp.volume, playbackRate: sp.playbackRate,
+        position: sp.position, volume: vol, playbackRate: sp.playbackRate,
         refDistance: sp.refDistance, maxDistance: sp.maxDistance, distanceModel: sp.distanceModel
       });
     }
@@ -10276,6 +10292,9 @@ Echo.runtime = Echo.runtime || {};
 //    prefetch(assetId)         → optional; ask the streamer to warm the next track
 //    coverageAt(maskId)        → 0..1 at the listener; > 0 means "in the region"
 //    durationOf(assetId)       → seconds, or 0 when unknown (undecoded, or a live stream)
+//    gainOf(assetId)           → optional; the clip's own loudness (assets[].gain), linear.
+//                                Multiplies the track volume, exactly as a placed emitter's
+//                                volume is folded by streaming.assetVolume
 //    publish(live)             → the live voice list, each tick (see `live` below)
 //  }
 //
@@ -10362,6 +10381,14 @@ Echo.runtime = Echo.runtime || {};
     return this;
   };
 
+  //Track volume × the clip's own loudness. Undefined when neither is stated, so a plain
+  //track's descriptor stays as small as it was.
+  PlaylistHost.prototype._volume = function(op){
+    var g = this.ports.gainOf ? this.ports.gainOf(op.assetId) : null;
+    if(g == null) return op.volume;
+    return (op.volume != null ? op.volume : 1) * g;
+  };
+
   //Rebuild the live descriptor list. Rebuilt rather than diffed: at most two voices per
   //playlist are ever sounding (the two crossfade slots), so there is nothing to save.
   PlaylistHost.prototype._publish = function(){
@@ -10377,7 +10404,8 @@ Echo.runtime = Echo.runtime || {};
           kind: 'area', id: L.voices[slot], assetId: d.assetId,
           maskId: pl.maskId, bedRadius: pl.bedRadius, dry: pl.dry, loop: false
         };
-        if(d.volume != null) e.volume = d.volume;
+        var vol = this._volume(d);
+        if(vol != null) e.volume = vol;
         if(d.playbackRate != null) e.playbackRate = d.playbackRate;
         out.push(e);
       }
@@ -10430,7 +10458,7 @@ Echo.runtime = Echo.runtime || {};
     L.voices[op.slot] = id;
     L.desc[op.slot] = op;
     if(p.play) p.play(id, buf, {
-      volume: op.volume, playbackRate: op.playbackRate, fadeInSec: op.fadeInSec,
+      volume: this._volume(op), playbackRate: op.playbackRate, fadeInSec: op.fadeInSec,
       maskId: op.maskId, bedRadius: op.bedRadius, dry: op.dry,
       //A sequenced track must NOT loop — looping is what `mix` beds do. A track that looped
       //here would never reach its own end and the playlist would never advance.

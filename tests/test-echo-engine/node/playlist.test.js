@@ -363,6 +363,16 @@ test('host: per-track volume and pitch reach the published descriptor', () => {
   eq(published[0].playbackRate, 2, 'playbackRate');
 });
 
+test('host: the clip\'s own loudness multiplies the track volume', () => {
+  let published = null;
+  const { host, log } = fakeHost({ gainOf: () => 0.5, publish: (live) => { published = live.map(v => Object.assign({}, v)); } });
+  host.setPlaylists([makeList({ tracks: [{ assetId: 'a', volume: 0.4 }] }), makeList({ tracks: [{ assetId: 'b' }] })]);
+  host.tick(0.1, {});
+  approx(published[0].volume, 0.2, 1e-9, 'trim × clip gain');
+  approx(published[1].volume, 0.5, 1e-9, 'clip gain alone when the track has no trim');
+  approx(log.find(l => l[0] === 'play')[3].volume, 0.2, 1e-9, 'and on the play path (the editor preview reads it there)');
+});
+
 test('host: after a transition only the INCOMING track is published', () => {
   let published = [];
   const { host } = fakeHost({ publish: (live) => { published = live.map(v => v.assetId); } });

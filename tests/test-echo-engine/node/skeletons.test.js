@@ -330,6 +330,17 @@ test('EcotopeHost: spawns, ages out, and hands the slot back', () => {
   ok(log.indexOf('release:0') >= 0, 'and the slot went back to the pool');
 });
 
+test('EcotopeHost: the clip\'s own loudness multiplies the one-shot volume', () => {
+  const ports = fakeHostPorts([]);
+  ports.gainOf = () => 3;
+  const eng = new ECO.EcotopeEngine({ rng: () => 0 });
+  eng.addPool({ id: 'p', entries: [{ assetId: 'a', volume: [0.5, 0.5] }],
+    spawn: { minInterval: 0, maxInterval: 0, probability: 1 } });
+  const host = new Echo.runtime.EcotopeHost({ engine: eng, ports: ports });
+  host.tick(0.1, {}, { x: 0, y: 0, z: 0 });
+  eq(host.live[0].volume, 1.5, 'trim × clip gain');
+});
+
 test('EcotopeHost: an unresolved asset costs no slot', () => {
   //Skipping (rather than burning a slot on a still-decoding clip) is the difference between
   //a missed chirp — invisible — and a permanently stuck voice.
