@@ -18,9 +18,21 @@ the top performance tier.
 ## Three ways to get there (in order of preference)
 
 ### 1. Set the headers at your server — *do this if you can*
-The correct, robust fix. No client code, no extra reload, works for every resource — and
-notably it's the only path that reliably loads **Workers** under isolation in Firefox (the
-service-worker approach below can block them).
+The correct, robust fix. No client code, no extra reload, works for every resource.
+
+Send them on the **Worker scripts too**, not just the page: an isolated page refuses to start a
+Worker whose script arrives without `Cross-Origin-Embedder-Policy: require-corp`, with no error
+beyond a failed `onerror`. Setting them for the whole site (as in the examples below) covers this.
+On Cloudflare Pages or Netlify, a `_headers` file at the site root does it:
+
+```
+/demos/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+
+/js/*
+  Cross-Origin-Embedder-Policy: require-corp
+```
 
 For local dev this repo ships a ready-made server that does exactly this:
 
@@ -52,22 +64,30 @@ Other examples:
   ```
 
 ### 2. `coi-serviceworker.js` — for static hosts you *don't* control
-GitHub Pages, S3, itch.io, `python -m http.server` — anywhere you can't set headers. Drop
-the service worker in next to your page and load it first:
+GitHub Pages, S3, itch.io, `python -m http.server` — anywhere you can't set headers. Serve the
+service worker from your **site root** and load it first on each page that should be isolated:
 
 ```html
-<script src="coi-serviceworker.js"></script>   <!-- before everything else -->
+<script src="/coi-serviceworker.js"></script>   <!-- before everything else -->
 <script src="dist/echo-engine.v0.1.0.js"></script>
 ```
 
-It registers itself, reloads the page once, and thereafter rewrites responses to add the
-COI headers (community technique, cf. `gzuidhof/coi-serviceworker`). Constraints:
+On a page's first visit it registers itself, tells the worker to isolate that page's folder,
+and reloads once; from then on the worker adds the COI headers to that folder's pages and to
+every Worker script (community technique, cf. `gzuidhof/coi-serviceworker`). Constraints:
 
 - **HTTPS or `localhost` only** (service workers require a secure context).
-- Serve the file at or above your page's path. A SW controls *clients* within its
-  registration scope, but then intercepts **all** of that client's fetches regardless of
-  path — so a SW registered for `/examples/` also isolates its `/dist/...` subresource loads.
-- Costs one extra reload on first visit, and routes fetches through the SW.
+- **Serve it at or above both your pages and every Worker script they start** — normally the
+  site root. A service worker intercepts a page's ordinary fetches wherever they point, but a
+  Worker's own script is only seen by a service worker whose scope covers the *worker's* URL.
+  With the file beside the page in `/demos/`, a worker loaded from `/js/` gets no COEP header
+  and the isolated page refuses to start it, silently.
+- **Only the folders of pages that load it are isolated.** The worker keeps that list in Cache
+  Storage and passes every other page through untouched, so pages with CDN scripts, fonts or
+  embeds elsewhere on the site keep working. Everything in an isolated folder is isolated.
+- Only pages and Worker scripts go through the worker; other files go straight to the network.
+- Costs one reload on the first visit to each isolated folder. Where service workers are
+  unavailable (some private windows), the page simply stays on the non-SAB path.
 
 ### 3. Do nothing — accept the non-SAB path
 Fully supported. `ThreadedEngine` still offloads physics to a Worker and posts frame copies

@@ -220,7 +220,7 @@ Echo.core.texture = Echo.core.texture || {};
   }
 
   //--- STEP PROFILES: surfaces learned from recordings (core/texture/footstep-profiles, baked by
-  //tmp/footstep-demo/bake-profiles.py). v4 fitted each surface to one number, its A-weighted centroid, and lost the
+  //for_claub/footstep-demo/bake-profiles.py (local, not in git)). v4 fitted each surface to one number, its A-weighted centroid, and lost the
   //rest (David: stone "wet meat", bare feet "palm fronds", mud "a skin drum"). A profile is the recording's whole
   //shape: 27 third-octave bands x 2.5 ms frames, median over many steps. It is rendered by shaping FRESH noise, band
   //by band, to follow it, so every step is new and none is the recording.
@@ -343,7 +343,7 @@ Echo.core.texture = Echo.core.texture || {};
     //gurgles, Turchet's wet grains, layered and ramped splashes) never quite became mud to David's ear, and nothing
     //published does better (Turchet's own mud scored ~2/10 as mud). So by default a step in mud is a step on soil
     //(David: soil "Good"), at mud's level; a recording of mud in the Sounds tab overrides it as always. The mud synth
-    //stays for the next attempt: spec.mudStyle = 'wet' (v23, see tmp/footstep-demo/NOTES.md).
+    //stays for the next attempt: spec.mudStyle = 'wet' (v23, see for_claub/footstep-demo/NOTES.md (local, not in git)).
     if(surface === 'mud' && spec.mudStyle !== 'wet'){ surface = 'soil'; m = {}; }
     var cls = F.classify(surface, m);
     var mass = clamp(num(spec.massKg, 70), 10, 400), k = mass / 70, speed = clamp(num(spec.speed, 1.4), 0, 12);

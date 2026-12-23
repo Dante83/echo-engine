@@ -1,11 +1,13 @@
-import os, re, shutil, subprocess
+import os, re, subprocess
 
 #Concatenate echo-engine's core + runtime source into a single dist bundle
 #consumable via <script src="dist/echo-engine.vX.Y.Z.js"></script>.
 #Adapted from a-faraway-land/src/python/make-combined.py (itself from A-Starry-Sky),
 #with the terser minify step from a-water. Writes, per build:
-#  echo-engine.<VERSION>.js / .min.js       — the page bundle, readable and minified
-#  echo-engine.master.js / .master.min.js   — the same, under a stable name
+#  echo-engine.v<VERSION>.js / .min.js      — the page bundle, readable and minified
+#  echo-engine.master.js / .master.min.js   — the same, under a stable name (overwritten)
+#and removes any older echo-engine.v*.js / .v*.min.js. The version lives in version.txt
+#beside this script (just "0.1.0"): to release, edit it and rerun.
 #  echo-processor / physics-worker .js/.min.js — the standalone worklet and worker
 #Minifying needs terser (`npm i -g terser`); without it the readable files still build.
 #
@@ -17,8 +19,8 @@ import os, re, shutil, subprocess
 #Files that don't exist yet are skipped with a warning, so partial/in-progress
 #builds still produce a runnable bundle during development.
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_DIR = '../../dist/'
-VERSION = 'v0.1.0'
 LIB_NAME = 'echo-engine'
 
 #Explicit, dependency-ordered file list (paths relative to ../js/).
@@ -168,15 +170,66 @@ def minify(src_path, dst_path):
     return True
 
 
+def read_version():
+    path = os.path.join(HERE, 'version.txt')
+    try:
+        with open(path, encoding='utf-8') as f:
+            version = f.read().strip()
+    except OSError:
+        raise SystemExit('version.txt not found beside make-combined.py (' + path + ')')
+    if version[:1] in ('v', 'V'):
+        version = version[1:]
+    if not re.match(r'^\d+\.\d+\.\d+$', version):
+        raise SystemExit('version.txt must hold major.minor.patch, e.g. 1.3.0 (got %r)' % version)
+    return version
+
+def publish(out_dir, lib, version, readable, minified=None):
+    #Writes lib.vX.js (+ .min.js when minified is given), overwrites lib.master.js (+ .min.js),
+    #then deletes every OTHER version's lib.v*.js / .v*.min.js. Deletion runs only after the
+    #writes succeed, so a failed build never leaves dist/ without a bundle.
+    os.makedirs(out_dir, exist_ok=True)
+    versioned = os.path.join(out_dir, '%s.v%s' % (lib, version))
+    master = os.path.join(out_dir, lib + '.master')
+    if isinstance(readable, str):
+        readable = readable.encode('utf-8')
+    outputs = [(versioned + '.js', readable), (master + '.js', readable)]
+    if minified is not None:
+        outputs += [(versioned + '.min.js', minified), (master + '.min.js', minified)]
+    for path, data in outputs:
+        with open(path, 'wb') as w:
+            w.write(data)
+        print('Wrote ' + path)
+    current = {os.path.basename(versioned + '.js'), os.path.basename(versioned + '.min.js')}
+    stale = re.compile(r'^%s\.v\d+\.\d+\.\d+(\.min)?\.js$' % re.escape(lib))
+    for name in sorted(os.listdir(out_dir)):
+        if stale.match(name) and name not in current:
+            os.remove(os.path.join(out_dir, name))
+            print('Removed old ' + name)
+
+
+def terse(text):
+    #The page bundle minified in memory, for publish(). None if terser is missing or fails.
+    try:
+        proc = subprocess.Popen(['terser', '--compress', '--mangle'], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out, err = proc.communicate(text.encode('utf-8'))
+    except FileNotFoundError:
+        print('terser not found; skipped the .min.js bundle (`npm i -g terser`)')
+        return None
+    if proc.returncode != 0 or not out:
+        print('terser failed on the bundle: ' + err.decode()[:400])
+        return None
+    return out
+
+
 def main():
     #Anchor all paths to this script's location, not the caller's CWD, so the build
     #works from anywhere (repo root, src/python, an IDE run config, …).
-    here = os.path.dirname(os.path.abspath(__file__))
+    here = HERE
+    version = read_version()
     js_dir = os.path.join(here, '../js') + '/'
-    out_dir = os.path.join(here, OUTPUT_DIR)
-    out_path = os.path.abspath(os.path.join(out_dir, '%s.%s.js' % (LIB_NAME, VERSION)))
-    min_path = out_path[:-3] + '.min.js'
-    os.makedirs(os.path.abspath(out_dir), exist_ok=True)
+    out_dir = os.path.abspath(os.path.join(here, OUTPUT_DIR))
+    os.makedirs(out_dir, exist_ok=True)
 
     #Strip any Node-only `if(typeof exports ...)` export blocks (the dual-env shim
     #core files use for headless testing) so the browser bundle stays clean.
@@ -191,15 +244,8 @@ def main():
         with open(path, 'r') as f:
             blocks.append(re.sub(export_block, '', f.read()))
 
-    with open(out_path, 'w') as w:
-        w.write('\n'.join(blocks))
-
-    print('Combined file written: ' + out_path)
-    minified = minify(out_path, min_path)
-    master = os.path.abspath(os.path.join(out_dir, LIB_NAME + '.master.js'))
-    shutil.copyfile(out_path, master)
-    if minified:
-        shutil.copyfile(min_path, master[:-3] + '.min.js')
+    combined = '\n'.join(blocks)
+    publish(out_dir, LIB_NAME, version, combined, terse(combined))
     if missing:
         print('  (skipped %d not-yet-created file(s): %s)' % (len(missing), ', '.join(missing)))
 
