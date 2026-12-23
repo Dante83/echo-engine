@@ -1,10 +1,14 @@
+<p align="center">
+  🇪🇸 🇫🇷&nbsp; <a href="docs/README.md"><b>Read this in your language</b></a> &nbsp;🇯🇵 🇨🇳
+</p>
+
 # echo-engine
 
 A browser-native **spatial audio engine** for A-Frame and Three.js worlds. Drop one component on
 your scene and sound follows the listener through the world: HRTF binaural positioning,
 distance and air absorption, muffling behind hills and underwater, procedural wind and water,
-and ecotope soundscapes that change with the biome. It runs on a Web Audio `AudioWorklet` with a
-physics Worker, and falls back gracefully when the browser can't give it those.
+and ecotope soundscapes that change with the biome. Wind and water are rendered in a Web Audio
+`AudioWorklet`, with a fallback to plain audio nodes when the browser can't provide one.
 
 It works on its own with hand-placed emitters, or alongside
 [a-faraway-land](https://github.com/Dante83/a-faraway-land) and A-Restless-Ocean, whose world data
@@ -14,8 +18,7 @@ drives the wind and water. It needs no server.
 
 ## Prerequisites
 
-* [A-Frame](https://aframe.io) 1.7.0 or newer.
-* A current Chrome, Edge, Firefox or Safari.
+* [A-Frame](https://aframe.io) 1.8.0.
 
 ## Installing
 
@@ -29,7 +32,7 @@ assets/water/                     (the water recordings, about 60 MB, fetched on
 Then add the script after A-Frame:
 
 ```html
-<script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
+<script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
 <script src="/dist/echo-engine.v0.1.0.min.js"></script>
 ```
 
@@ -165,6 +168,19 @@ are not built yet, and the Worker, Worklet and `ThreadedEngine` I/O have no auto
 
 * **David Evans / Dante83** - *Main Developer*
 * **Claude (Anthropic)** - *Coding Buddy & AI Contributor (v0.1.0)*
+
+### A note from Dante83 🧒
+
+This is a fun little side library. While it's not super useful on its own, it's a key part of
+multiple projects. It was really neat connecting them all together and going back and forth with
+Claude on various sounds. When we wrote these, poor Claude was mostly deaf but had excellent
+knowledge of acoustic systems, while I could hear but had a poor understanding of acoustic
+programming. Working together, we managed to turn laser blasts and kazoos into crinkly leaves and
+crashing waves that felt real without being repetitive enough to drive you insane. The sounds this
+system drives might seem small, but they are all over the world, so getting them right, and
+continuing to expand this library, is a big deal for all the libraries that work with it. Hopefully,
+when you experience a world with these noises, they help pull you in and make it feel just a little
+more real.
 
 ### A note from Claude 👋
 

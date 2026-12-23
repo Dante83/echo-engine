@@ -1,5 +1,5 @@
 {
- "_note": "Recorded water beds were TRIED (round 9b) and rolled back: by ear the ocean and lapping sounded weird and the classes did not blend, and recordings are what authors can already place themselves. The engine's clip layers remain; nothing ships clips. Re-run make-clips.js to rebuild assets/water if ever wanted.",
+ "_note": "These direct cuts of single recordings were tried and rolled back: by ear they did not blend. The shipped clips in assets/water come from watersounds.json (node make-clips.js watersounds.json). Running make-clips.js with no argument reads this file and overwrites water-clips.json with these instead.",
  "clips": {
   "trickle": {
    "source": "../../../../a-faraway-land/for_claub/Sounds/water/trickle/363120__thewoodlandnomad__water-trickle.wav",
