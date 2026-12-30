@@ -17,7 +17,7 @@ Ia bisa berdiri sendiri dengan emitter yang ditempatkan manual, atau bersama [a-
 Salin berkas-berkas ini ke proyek Anda, dengan kedua folder tetap berdampingan:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (the water recordings, about 60 MB, fetched only as heard)
 ```
 
@@ -25,7 +25,7 @@ Lalu tambahkan skrip setelah A-Frame:
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Jika Anda menyimpan rekaman di tempat lain, atur ini sebelum echo-engine dimuat:
@@ -53,6 +53,7 @@ Manifest minimal:
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 Versi tersimpan di `src/python/version.txt`: ubah dan jalankan ulang untuk merilis.
-Ini menulis ke `dist/`: `echo-engine.v0.1.0.js` dan `.min.js` (versi lama dihapus), salinan dengan nama tetap `echo-engine.master.js` dan `.master.min.js`, serta `echo-processor` dan `physics-worker` (versi yang bisa dibaca dan `.min.js`). Build ini berbasis path, jadi bisa dijalankan dari mana saja. Tanpa terser, berkas yang bisa dibaca tetap dibangun dan langkah perkecil dilewati dengan peringatan.
+Ini menulis ke `dist/`: `echo-engine.v0.1.1.js` dan `.min.js` (versi lama dihapus), salinan dengan nama tetap `echo-engine.master.js` dan `.master.min.js`, serta `echo-processor` dan `physics-worker` (versi yang bisa dibaca dan `.min.js`). Build ini berbasis path, jadi bisa dijalankan dari mana saja. Tanpa terser, berkas yang bisa dibaca tetap dibangun dan langkah perkecil dilewati dengan peringatan.
 
 ```
 src/js/core/      framework-agnostic engine (no Three.js / A-Frame)

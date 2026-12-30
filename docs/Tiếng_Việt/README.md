@@ -23,7 +23,7 @@ Nó hoạt động độc lập với các emitter đặt bằng tay, hoặc cù
 Sao chép các tệp sau vào dự án của bạn, giữ hai thư mục nằm cạnh nhau:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (các bản ghi âm nước, khoảng 60 MB, chỉ tải khi nghe thấy)
 ```
 
@@ -31,7 +31,7 @@ Sau đó thêm script sau A-Frame:
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Nếu bạn lưu trữ các bản ghi âm ở nơi khác, hãy đặt đoạn này trước khi echo-engine tải:
@@ -61,6 +61,7 @@ Một manifest tối thiểu:
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -133,7 +134,7 @@ python3 src/python/make-combined.py
 ```
 
 Phiên bản nằm trong `src/python/version.txt`: sửa nó và chạy lại để phát hành.
-Lệnh này ghi vào `dist/`: `echo-engine.v0.1.0.js` và `.min.js` (các phiên bản cũ hơn sẽ bị xóa), các bản sao tên cố định
+Lệnh này ghi vào `dist/`: `echo-engine.v0.1.1.js` và `.min.js` (các phiên bản cũ hơn sẽ bị xóa), các bản sao tên cố định
 `echo-engine.master.js` và `.master.min.js`, cùng `echo-processor` và `physics-worker`
 (dạng đọc được và `.min.js`). Quá trình build dựa trên đường dẫn cố định nên có thể chạy từ bất kỳ đâu. Nếu không có terser,
 các tệp đọc được vẫn được build và bước minify sẽ bị bỏ qua kèm cảnh báo.

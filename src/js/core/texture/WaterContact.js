@@ -175,6 +175,8 @@ Echo.core.texture = Echo.core.texture || {};
   //least recently used out first. A variant is loaded WHOLE (all takes, every stem) on its first
   //miss, so the next one has its variety.
   WC.MAX_SAMPLES = 48000 * 240;
+  //A failed download is asked for again after 5 s, 10 s, 20 s … up to 5 min (n = failures so far).
+  function retryDelay(n){ return Math.min(300, 5 * Math.pow(2, n - 1)); }
 
   function Library(ctx, opts){
     opts = opts || {};
@@ -192,21 +194,27 @@ Echo.core.texture = Echo.core.texture || {};
 
   Library.prototype.load = function(){
     var self = this;
+    if(this._mpRetryAt != null && this._now() >= this._mpRetryAt){ this._mp = null; this._mpRetryAt = null; }
     if(this._mp) return this._mp;
     if(!this.fetch) return (this._mp = Promise.reject(new Error('no fetch')));
     this._mp = this.fetch(this.base + 'contact/contact-clips.json').then(function(r){
       if(!r.ok) throw new Error('contact-clips.json ' + r.status);
       return r.json();
     }).then(function(m){ self.manifest = m; m._cal = WC.calibrate(m); return m; });
-    this._mp['catch'](function(e){ console.warn('[echo] water contact clips unavailable:', e && e.message || e); });
+    this._mp['catch'](function(e){
+      self._mpFails = (self._mpFails || 0) + 1;
+      self._mpRetryAt = self._now() + retryDelay(self._mpFails);
+      if(self._mpFails === 1) console.warn('[echo] water contact clips unavailable (will retry):', e && e.message || e);
+    });
     return this._mp;
   };
 
   Library.prototype._clip = function(name){
     var self = this, C = this.clips[name];
-    if(C) return C;
-    var e = this.manifest && this.manifest.clips[name];
-    C = this.clips[name] = { st: e ? 'loading' : 'failed', buffer: null, used: 0 };
+    var again = C && C.st === 'failed' && C.retryAt != null && this._now() >= C.retryAt;
+    if(C && !again) return C;
+    var e = this.manifest && this.manifest.clips[name], fails = C ? C.fails : 0;
+    C = this.clips[name] = { st: e ? 'loading' : 'failed', buffer: null, used: 0, fails: fails, retryAt: null };
     if(!e) return C;
     this.fetch(this.base + e.url).then(function(r){ if(!r.ok) throw new Error(e.url + ' ' + r.status); return r.arrayBuffer(); })
       .then(function(b){ return new Promise(function(res, rej){ var p = self.ctx.decodeAudioData(b, res, rej); if(p && p.then) p.then(res, rej); }); })
@@ -215,7 +223,7 @@ Echo.core.texture = Echo.core.texture || {};
         C.buffer = buf; C.st = 'ready'; C.used = self._now();
         self.samples += buf.length;
         self._evict();
-      })['catch'](function(){ C.st = 'failed'; });
+      })['catch'](function(){ C.st = 'failed'; C.fails++; C.retryAt = self._now() + retryDelay(C.fails); });
     return C;
   };
   Library.prototype._now = function(){ return this.ctx && this.ctx.currentTime || 0; };
@@ -280,14 +288,14 @@ Echo.core.texture = Echo.core.texture || {};
   Player.prototype.play = function(req, pos, posSurface, gain){
     var hit = this.lib && this.lib.request(req);
     if(!hit || !this.adapter) return null;
-    var now = this.lib._now(), out = [];
+    var now = this.lib._now(), out = [], rate = req.rate > 0 ? req.rate : 1;
     for(var i = 0; i < hit.layers.length; i++){
       var L = hit.layers[i], P = L.at === 'surface' && posSurface ? posSurface : pos;
       var entry = { id: 'contact:' + req.set + ':' + (++this.n), kind: 'point', assetId: null, loop: false,
                     volume: L.gain * (gain == null ? 1 : gain), refDistance: 1, maxDistance: 80,
-                    playbackRate: req.rate || 1, inMedium: L.inMedium,
+                    playbackRate: rate, inMedium: L.inMedium,
                     position: { x: P.x, y: P.y, z: P.z }, buffer: L.buffer };
-      this.live.push({ entry: entry, at: now + L.delay, until: now + L.delay + L.buffer.duration + 0.1, on: false });
+      this.live.push({ entry: entry, at: now + L.delay, until: now + L.delay + L.buffer.duration / rate + 0.1, on: false });
       out.push(entry);
     }
     return out;

@@ -17,7 +17,7 @@ Ele funciona sozinho, com emissores posicionados à mão, ou junto com [a-farawa
 Copie estes itens para o seu projeto, mantendo as duas pastas lado a lado:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (as gravações de água, cerca de 60 MB, baixadas apenas quando ouvidas)
 ```
 
@@ -25,7 +25,7 @@ Em seguida, adicione o script depois do A-Frame:
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Se você hospedar as gravações em outro lugar, defina isto antes de o echo-engine carregar:
@@ -53,6 +53,7 @@ Um manifesto mínimo:
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 A versão fica em `src/python/version.txt`: edite-a e rode novamente para lançar.
-Isto grava em `dist/`: `echo-engine.v0.1.0.js` e `.min.js` (versões antigas são removidas), cópias de nome estável `echo-engine.master.js` e `.master.min.js`, e `echo-processor` e `physics-worker` (legíveis e `.min.js`). O build é ancorado no caminho, então roda de qualquer lugar. Sem o terser, os arquivos legíveis ainda são gerados e a etapa de minificação é pulada com um aviso.
+Isto grava em `dist/`: `echo-engine.v0.1.1.js` e `.min.js` (versões antigas são removidas), cópias de nome estável `echo-engine.master.js` e `.master.min.js`, e `echo-processor` e `physics-worker` (legíveis e `.min.js`). O build é ancorado no caminho, então roda de qualquer lugar. Sem o terser, os arquivos legíveis ainda são gerados e a etapa de minificação é pulada com um aviso.
 
 ```
 src/js/core/      motor independente de framework (sem Three.js / A-Frame)

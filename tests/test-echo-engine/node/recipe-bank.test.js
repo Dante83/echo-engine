@@ -146,13 +146,13 @@ function quick(b, sec){
   const Q = 128, n = Math.floor(SR * sec / Q);
   const bus = [...Array(16)].map(() => new Float32Array(Q)), rev = new Float32Array(Q), head = [new Float32Array(Q), new Float32Array(Q)];
   const direct = [...Array(4)].map(() => new Float32Array(Q));
-  const e = { bus: new Float64Array(16), rev: 0, head: 0, direct: new Float64Array(4) };
+  const e = { bus: new Float64Array(16), rev: 0, head: 0, headR: 0, direct: new Float64Array(4) };
   for(let s = 0; s < n; s++){
     for(const a of bus) a.fill(0); for(const a of direct) a.fill(0); rev.fill(0); head[0].fill(0); head[1].fill(0);
     b.process({ bus, rev, head, direct }, Q);
     for(let k = 0; k < 16; k++) for(let j = 0; j < Q; j++) e.bus[k] += bus[k][j] * bus[k][j];
     for(let k = 0; k < 4; k++) for(let j = 0; j < Q; j++) e.direct[k] += direct[k][j] * direct[k][j];
-    for(let j = 0; j < Q; j++){ e.rev += rev[j] * rev[j]; e.head += head[0][j] * head[0][j]; }
+    for(let j = 0; j < Q; j++){ e.rev += rev[j] * rev[j]; e.head += head[0][j] * head[0][j]; e.headR += head[1][j] * head[1][j]; }
   }
   return e;
 }
@@ -178,12 +178,25 @@ test('bus pan: equal power between the two nearest buses; a send reaches the rev
   ok(e.bus.every((x, k) => k === 5 || k === 6 || x === 0), 'nowhere else');
   ok(e.rev > 0, 'reverb send');
 });
-test('head-locked: centred on the head bus, never a direction', () => {
+test('head-locked: only on the head bus, left and right at the gains sent', () => {
   const b = new Bank(SR, { buses: 16, direct: 4 });
-  b.message({ t: 'add', id: 1, head: true, layers: ONE });
-  b.message({ t: 'p', buf: packet([{ id: 1, gain: 1 }]) });
+  b.message({ t: 'add', id: 1, layers: ONE });
+  b.message({ t: 'p', buf: packet([{ id: 1, gain: 1, direct: Bank.HEAD, wA: 0.8, wB: 0.4 }]) });
   const e = quick(b, 0.3);
   ok(e.head > 0 && e.bus.every(x => x === 0) && e.direct.every(x => x === 0));
+  approx(e.headR / e.head, 0.25, 1e-3, 'right / left power');
+});
+test('a voice that leaves the head moves onto the buses, without a click', () => {
+  const b = new Bank(SR, { buses: 16, direct: 4 });
+  b.message({ t: 'add', id: 1, layers: ONE });
+  b.message({ t: 'p', buf: packet([{ id: 1, gain: 1, direct: Bank.HEAD, wA: 0.7, wB: 0.7 }]) });
+  quick(b, 0.3);
+  b.message({ t: 'p', buf: packet([{ id: 1, gain: 1, panA: 3 }]) });
+  const mid = quick(b, 0.02);
+  ok(mid.head > 0 && mid.bus[3] > 0, 'both during the crossfade');
+  quick(b, 0.3);
+  const e = quick(b, 0.3);
+  ok(e.head === 0 && e.bus[3] > 0, 'then the bus alone');
 });
 test('direct: the voice moves onto its own output, and lets it go after fading off', () => {
   const b = new Bank(SR, { buses: 16, direct: 4 });

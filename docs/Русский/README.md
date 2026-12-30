@@ -23,7 +23,7 @@ Web Audio `AudioWorklet`, а если браузер не может его пр
 Скопируйте эти файлы в свой проект, сохраняя две папки рядом:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (записи воды, около 60 МБ, загружаются только по мере звучания)
 ```
 
@@ -31,7 +31,7 @@ assets/water/                     (записи воды, около 60 МБ, з
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Если вы размещаете записи в другом месте, задайте это до загрузки echo-engine:
@@ -63,6 +63,7 @@ assets/water/                     (записи воды, около 60 МБ, з
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -135,7 +136,7 @@ python3 src/python/make-combined.py
 ```
 
 Версия хранится в `src/python/version.txt`: отредактируйте её и запустите сборку снова, чтобы выпустить релиз.
-Результат записывается в `dist/`: `echo-engine.v0.1.0.js` и `.min.js` (старые версии удаляются), копии со
+Результат записывается в `dist/`: `echo-engine.v0.1.1.js` и `.min.js` (старые версии удаляются), копии со
 стабильным именем `echo-engine.master.js` и `.master.min.js`, а также `echo-processor` и `physics-worker`
 (читаемые и `.min.js`). Сборка привязана к пути, так что её можно запускать откуда угодно. Без terser
 читаемые файлы всё равно собираются, а шаг минификации пропускается с предупреждением.

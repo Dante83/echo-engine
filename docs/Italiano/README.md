@@ -17,7 +17,7 @@ Funziona da solo con sorgenti posizionate a mano, oppure insieme a [a-faraway-la
 Copia questi file nel tuo progetto, mantenendo le due cartelle affiancate:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (le registrazioni dell'acqua, circa 60 MB, scaricate solo quando vengono udite)
 ```
 
@@ -25,7 +25,7 @@ Poi aggiungi lo script dopo A-Frame:
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Se ospiti le registrazioni altrove, imposta questo prima che echo-engine venga caricato:
@@ -57,6 +57,7 @@ Un manifesto minimo:
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -129,7 +130,7 @@ python3 src/python/make-combined.py
 ```
 
 La versione si trova in `src/python/version.txt`: modificala e riesegui lo script per rilasciare.
-Questo scrive in `dist/`: `echo-engine.v0.1.0.js` e `.min.js` (le versioni precedenti vengono rimosse), le copie
+Questo scrive in `dist/`: `echo-engine.v0.1.1.js` e `.min.js` (le versioni precedenti vengono rimosse), le copie
 con nome stabile `echo-engine.master.js` e `.master.min.js`, e `echo-processor` e `physics-worker`
 (leggibili e `.min.js`). La build è ancorata al percorso, quindi può essere eseguita da qualsiasi posizione. Senza terser,
 i file leggibili vengono comunque generati e il passaggio di minificazione viene saltato con un avviso.

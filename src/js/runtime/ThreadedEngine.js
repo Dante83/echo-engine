@@ -126,16 +126,8 @@ Echo.runtime = Echo.runtime || {};
     } else {
       //No Worker: resolve on the main thread, straight into our own snapshot buffer.
       this.resolver = new Echo.core.worker.PhysicsResolver({ maxSources: this.maxSources });
-      //Replay driver state set before start() — or before a stop()/start() cycle, which
-      //discards the previous resolver (mirrors _fallbackToMainThread's resume).
-      this.resolver.setListener(this._lastListenerPos);
-      if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
-      if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
-      if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
-      if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
-      if(this._lastLos) this.resolver.setLineOfSight(this._lastLos);
-      if(this._lastMasks) this.resolver.setMasks(this._lastMasks);
     }
+    this._replayState();
 
     var boot = Promise.resolve();
     if(this.useWorklet){
@@ -225,16 +217,22 @@ Echo.runtime = Echo.runtime || {};
     this.reader = null;
 
     this.resolver = new Echo.core.worker.PhysicsResolver({ maxSources: this.maxSources });
-    this.resolver.setListener(this._lastListenerPos);
-    if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
-    if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
-    if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
-    if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
-    if(this._lastLos) this.resolver.setLineOfSight(this._lastLos);
-    if(this._lastMasks) this.resolver.setMasks(this._lastMasks);
-    if(this._lastOrient) this.engine.setListener({ x: 0, y: 0, z: 0 }, this._lastOrient);
+    this._replayState();
     this._loop();
     return this;
+  };
+
+  //Hand the current producer (worker or resolver) everything the caller has already said: state
+  //set before start(), before a stop()/start() cycle, or before a worker failed. Through the
+  //setters themselves, so every path gets the same list — the worker used to get none of it.
+  ThreadedEngine.prototype._replayState = function(){
+    this.setListener(this._lastListenerPos, this._lastOrient);
+    if(this._lastEnv) this.setEnv(this._lastEnv);
+    if(this._lastMedium) this.setMedium(this._lastMedium.name, this._lastMedium.amount);
+    if(this._lastMasks) this.setMasks(this._lastMasks);
+    if(this._lastEmitters) this.setEmitters(this._lastEmitters);
+    if(this._lastProbeField) this.setProbeField(this._lastProbeField);
+    if(this._lastLos) this.setLineOfSight(this._lastLos);
   };
 
   //--- driver API (same surface regardless of path) --------------------------
@@ -250,8 +248,8 @@ Echo.runtime = Echo.runtime || {};
   ThreadedEngine.prototype.setListener = function(worldPos, orient){
     this._lastListenerPos = worldPos; if(orient) this._lastOrient = orient;
     this.engine.setListener({ x: 0, y: 0, z: 0 }, orient);
-    if(this.worker) this.worker.postMessage({ cmd: 'listener', position: [worldPos.x, worldPos.y, worldPos.z] });
-    else if(this.resolver) this.resolver.setListener(worldPos);
+    if(this.worker) this.worker.postMessage({ cmd: 'listener', position: [worldPos.x, worldPos.y, worldPos.z], orient: orient || null });
+    else if(this.resolver) this.resolver.setListener({ position: worldPos, orient: orient });
     return this;
   };
 
@@ -308,6 +306,8 @@ Echo.runtime = Echo.runtime || {};
   ThreadedEngine.prototype.tickEcotope = function(dt, ctx, resolve){
     if(!this._ecoHost) return null;
     this._ecoResolve = resolve || null;
+    var eco = this._ecoHost.engine;          //spawns stay above the ground (EcotopeEngine.heightAt)
+    if(eco && !eco.heightAt && this._lastLos && this._lastLos.heightAt) eco.heightAt = this._lastLos.heightAt;
     return this._ecoHost.tick(dt, ctx, this._lastListenerPos);
   };
 

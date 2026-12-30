@@ -50,8 +50,9 @@ Echo.core.texture = Echo.core.texture || {};
   //uses (what the FILTER then passes is the bench's business).
   var CARRIER_RMS = 0.25;
 
-  function fillCarrier(d, colour, r){
-    var i, n = d.length, w;
+  function fillCarrier(out, colour, r){
+    var i, N = out.length, x = Math.min(N >> 2, Math.floor(0.02 * (N / CARRIER_SEC)));
+    var n = N + x, d = new Float32Array(n), w;
     if(colour === 'pink'){
       //Paul Kellet's refined filter — the one wind-breaker started from.
       var b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
@@ -76,18 +77,20 @@ Echo.core.texture = Echo.core.texture || {};
     } else {
       for(i = 0; i < n; i++) d[i] = r() * 2 - 1;
     }
+    //THE WRAP. The table is made `x` samples too long and the extra is blended into the START:
+    //d[0] is then exactly what followed d[n−1], so the loop runs on through the wrap. (Blending
+    //the end toward d[0..x] instead left the wrap a step from d[x] back to d[0].) Equal power,
+    //since the two are uncorrelated.
+    for(i = 0; i < x; i++){
+      var th = i / x * Math.PI / 2;
+      d[i] = d[N + i] * Math.cos(th) + d[i] * Math.sin(th);
+    }
+    n = N;
     //Remove DC, then normalise.
     var m = 0; for(i = 0; i < n; i++) m += d[i]; m /= n;
     var s = 0; for(i = 0; i < n; i++){ d[i] -= m; s += d[i] * d[i]; }
     var k = CARRIER_RMS / (Math.sqrt(s / n) || 1);
-    for(i = 0; i < n; i++) d[i] *= k;
-    //⚠ A loop boundary is a step, and a step in noise is a click once per loop. Crossfade the
-    //last 20 ms into the first so the wrap is continuous.
-    var x = Math.min(n >> 2, Math.floor(0.02 * (n / CARRIER_SEC)));
-    for(i = 0; i < x; i++){
-      var a = i / x;
-      d[n - x + i] = d[n - x + i] * (1 - a) + d[i] * a;
-    }
+    for(i = 0; i < n; i++) out[i] = d[i] * k;
   }
 
   //--- modulators ------------------------------------------------------------------------
@@ -113,8 +116,8 @@ Echo.core.texture = Echo.core.texture || {};
   }
 
   //sharp 0 → tanh; sharp > 0 → normalised exponential with k = 1.6·sharp. Both have m ≥ -1.
-  function fillModulator(d, sharp, r){
-    var n = d.length, z = bandNoise(n, r), i;
+  function fillModulator(out, sharp, r){
+    var N = out.length, x = Math.floor(0.25 * MOD_SR), n = N + x, z = bandNoise(n, r), d = new Float32Array(n), i;
     if(!(sharp > 0)){
       for(i = 0; i < n; i++) d[i] = Math.tanh(z[i]);
     } else {
@@ -123,17 +126,19 @@ Echo.core.texture = Echo.core.texture || {};
       m /= n;
       for(i = 0; i < n; i++) d[i] = d[i] / m - 1;
     }
-    var x = Math.floor(0.25 * MOD_SR);
+    //The wrap, as in fillCarrier: the extra quarter second leads into the start. LINEAR here, not
+    //equal power, because a weighted average is what keeps m ≥ -1.
     for(i = 0; i < x; i++){
       var a = i / x;
-      d[n - x + i] = d[n - x + i] * (1 - a) + d[i] * a;
+      d[i] = d[N + i] * (1 - a) + d[i] * a;
     }
-    //The crossfade counts the head twice, and one big knock there shifts a heavy-tailed mean
+    n = N;
+    //The crossfade changes the head, and one big knock there shifts a heavy-tailed mean
     //by a few percent. Re-centre MULTIPLICATIVELY on (1 + m), which keeps m ≥ -1 exact.
     var s1 = 0;
     for(i = 0; i < n; i++) s1 += 1 + d[i];
     s1 /= n;
-    if(s1 > 0) for(i = 0; i < n; i++) d[i] = (1 + d[i]) / s1 - 1;
+    for(i = 0; i < n; i++) out[i] = s1 > 0 ? (1 + d[i]) / s1 - 1 : d[i];
   }
 
   function cache(ctx){

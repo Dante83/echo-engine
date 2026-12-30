@@ -17,7 +17,7 @@
 یہ فائلیں اپنے پروجیکٹ میں کاپی کریں، دونوں فولڈرز کو ساتھ ساتھ رکھتے ہوئے:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (پانی کی ریکارڈنگز، تقریباً 60 MB، صرف سنی جانے پر لوڈ ہوتی ہیں)
 ```
 
@@ -25,7 +25,7 @@ assets/water/                     (پانی کی ریکارڈنگز، تقریب
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 اگر آپ ریکارڈنگز کہیں اور ہوسٹ کرتے ہیں تو echo-engine لوڈ ہونے سے پہلے یہ سیٹ کریں:
@@ -53,6 +53,7 @@ assets/water/                     (پانی کی ریکارڈنگز، تقریب
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 ورژن `src/python/version.txt` میں ہے: اسے بدلیں اور release کے لیے دوبارہ چلائیں۔
-یہ `dist/` میں لکھتا ہے: `echo-engine.v0.1.0.js` اور `.min.js` (پرانے ورژن ہٹا دیے جاتے ہیں)، مستقل نام والی `echo-engine.master.js` اور `.master.min.js` کاپیاں، اور `echo-processor` اور `physics-worker` (پڑھنے کے قابل اور `.min.js` دونوں)۔ Build راستے سے anchored ہے، اس لیے یہ کہیں سے بھی چلتا ہے۔ Terser کے بغیر پڑھنے کے قابل فائلیں پھر بھی بن جاتی ہیں اور minify کا مرحلہ warning کے ساتھ چھوڑ دیا جاتا ہے۔
+یہ `dist/` میں لکھتا ہے: `echo-engine.v0.1.1.js` اور `.min.js` (پرانے ورژن ہٹا دیے جاتے ہیں)، مستقل نام والی `echo-engine.master.js` اور `.master.min.js` کاپیاں، اور `echo-processor` اور `physics-worker` (پڑھنے کے قابل اور `.min.js` دونوں)۔ Build راستے سے anchored ہے، اس لیے یہ کہیں سے بھی چلتا ہے۔ Terser کے بغیر پڑھنے کے قابل فائلیں پھر بھی بن جاتی ہیں اور minify کا مرحلہ warning کے ساتھ چھوڑ دیا جاتا ہے۔
 
 ```
 src/js/core/      فریم ورک سے آزاد انجن (Three.js / A-Frame نہیں)

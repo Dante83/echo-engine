@@ -17,7 +17,7 @@ A-Frame और Three.js वर्ल्ड्स के लिए एक **स�
 ये अपने प्रोजेक्ट में कॉपी करें, दोनों फ़ोल्डरों को साथ-साथ रखते हुए:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (पानी की रिकॉर्डिंग, लगभग 60 MB, केवल सुनने पर fetch होती है)
 ```
 
@@ -25,7 +25,7 @@ assets/water/                     (पानी की रिकॉर्डि�
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 अगर आप रिकॉर्डिंग कहीं और host करते हैं, तो echo-engine लोड होने से पहले यह सेट करें:
@@ -53,6 +53,7 @@ assets/water/                     (पानी की रिकॉर्डि�
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 संस्करण `src/python/version.txt` में रहता है: उसे बदलें और रिलीज़ के लिए दोबारा चलाएँ।
-यह `dist/` में लिखता है: `echo-engine.v0.1.0.js` और `.min.js` (पुराने संस्करण हटा दिए जाते हैं), स्थिर नाम वाली `echo-engine.master.js` और `.master.min.js` प्रतियाँ, और `echo-processor` व `physics-worker` (पठनीय और `.min.js`)। बिल्ड path-anchored है, इसलिए यह कहीं से भी चलता है। Terser के बिना भी पठनीय फ़ाइलें बन जाती हैं और minify चरण चेतावनी के साथ छोड़ दिया जाता है।
+यह `dist/` में लिखता है: `echo-engine.v0.1.1.js` और `.min.js` (पुराने संस्करण हटा दिए जाते हैं), स्थिर नाम वाली `echo-engine.master.js` और `.master.min.js` प्रतियाँ, और `echo-processor` व `physics-worker` (पठनीय और `.min.js`)। बिल्ड path-anchored है, इसलिए यह कहीं से भी चलता है। Terser के बिना भी पठनीय फ़ाइलें बन जाती हैं और minify चरण चेतावनी के साथ छोड़ दिया जाता है।
 
 ```
 src/js/core/      फ़्रेमवर्क-निरपेक्ष engine (Three.js / A-Frame नहीं)

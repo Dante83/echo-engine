@@ -23,6 +23,9 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     this.rng = opts.rng || Math.random;       //injectable for deterministic tests
     this.maxConcurrent = opts.maxConcurrent || 16; //global one-shot voice budget
     this._live = 0;                            //currently-sounding one-shots (host reports back)
+    //(x, z) → ground height, NaN where unknown. Optional; with it no one-shot is placed in the
+    //ground (see _aboveGround). The host sets it.
+    this.heightAt = opts.heightAt || null;
     //Strict mode: a pool tagged with a time/weather the host never reports goes SILENT
     //instead of firing unconditionally. Off by default — see core/conditions' header.
     this._condOpts = { requireContext: !!opts.requireContext };
@@ -128,6 +131,17 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     if(Array.isArray(v)) return { x: v[0], y: v[1], z: v[2] };
     return v;
   }
+  //Lift a spawn that landed in the hillside to just above it: buried, terrain line of sight
+  //muffles it. Only ever raised (a bird above the valley floor stays up there), and not at all
+  //when the anchor itself is under the terrain — in a cave the heightfield is the roof, and the
+  //sound belongs in the cave with you.
+  var GROUND_CLEAR_M = 0.5;
+  EcotopeEngine.prototype._aboveGround = function(pos, anchor){
+    if(typeof this.heightAt !== 'function') return;
+    if(anchor.y < this.heightAt(anchor.x, anchor.z) - GROUND_CLEAR_M) return;
+    var min = this.heightAt(pos.x, pos.z) + GROUND_CLEAR_M;
+    if(pos.y < min) pos.y = min;             //NaN (unstreamed ground) compares false: left alone
+  };
   EcotopeEngine.prototype._descriptor = function(p, entry, sp, ctx){
     var listener = ctx.listener || { position: { x: 0, y: 0, z: 0 } };
     var lp = listener.position || { x: 0, y: 0, z: 0 };
@@ -158,6 +172,7 @@ Echo.core.ecotope = Echo.core.ecotope || {};
       }
       if(!ok) return null;   //nowhere in range is inside the region — stay quiet this tick
     }
+    this._aboveGround(pos, anchor);
     var d = {
       poolId: p.id,
       assetId: entry.assetId,

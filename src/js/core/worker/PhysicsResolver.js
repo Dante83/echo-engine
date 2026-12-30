@@ -11,8 +11,9 @@
 //
 //Coordinate convention (see Emitter.js): the AudioListener sits at the origin carrying
 //world ORIENTATION; emitters emit positions TRANSLATED by the listener position but kept
-//in world axes. So the resolver only needs the listener's POSITION — orientation is the
-//main-thread AudioListener's job. That keeps the Worker free of any rotation math.
+//in world axes, so for a placed source only the listener's POSITION matters: orientation is the
+//main-thread AudioListener's job. The one exception is a head-locked source, whose offset is in
+//the head's own axes and needs the orientation to become a world one (ListenerAttachedEmitter).
 
 Echo.core = Echo.core || {};
 Echo.core.worker = Echo.core.worker || {};
@@ -73,6 +74,7 @@ Echo.core.worker = Echo.core.worker || {};
     var p = pose && pose.position ? pose.position : pose;
     if(Array.isArray(p)) p = { x: p[0], y: p[1], z: p[2] };
     if(p) this.listener.position = { x: p.x || 0, y: p.y || 0, z: p.z || 0 };
+    if(pose && pose.orient) this.listener.orient = pose.orient;   //{fx,fy,fz,ux,uy,uz}; kept when absent
     return this;
   };
 

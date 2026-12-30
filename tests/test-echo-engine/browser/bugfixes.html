@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>echo-engine: 0.1.1 fixes, rendered</title>
+<!-- What node cannot render (its offline context panics on suspend): serve the folder that holds
+     echo-engine/ and open this. window.result = { ok, … } when done, also printed below.
+     ?src=../../../../path/ points at another copy of src/js/, to compare. -->
+<pre id="out">running…</pre>
+<script>
+const Q = new URLSearchParams(location.search), BASE = Q.get('src') || '../../../src/js/';
+const FILES = ['Echo','core/version','core/thread/schema','core/thread/RingBuffer','core/thread/ParamTransport','core/thread/env',
+  'core/spatializer/audio-math','core/spatializer/SourceVoice','core/spatializer/ReverbBus','core/spatializer/VoicePool',
+  'core/worklet/recipe-bank-module','core/spatializer/RecipeBank','core/spatializer/Engine','core/medium/air-absorption',
+  'core/medium/material-absorption','core/emitters/Emitter','core/emitters/ListenerAttachedEmitter',
+  'core/texture/WindRecipe','core/texture/RecipeVoice','core/texture/wind-recipes'];
+const load = f => new Promise((res, rej) => { const s = document.createElement('script'); s.src = BASE + f + '.js'; s.onload = res; s.onerror = rej; document.head.append(s); });
+const SR = 48000;
+(async () => {
+  for(const f of FILES) await load(f);
+  const T = Echo.core.thread, F = T.FIELD, S = Echo.core.spatializer, N = T.FIELDS_PER_SOURCE;
+  const slots = list => { const a = new Float32Array(list.length * N); list.forEach((v, i) => { if(!v) return; const b = i * N;
+    a[b + F.flags] = T.FLAG_ACTIVE; a[b + F.gain] = 1; a[b + F.lpfCutoff] = 22050; a[b + F.hpfCutoff] = 20; a[b + F.posX] = v[0]; a[b + F.posZ] = v[1]; a[b + F.coneInnerDeg] = 360; }); return a; };
+  const step = (d, a, b) => { let m = 0; for(let i = a * SR | 0; i < b * SR; i++) m = Math.max(m, Math.abs(d[i] - d[i - 1])); return m; };
+  const rms = d => Math.sqrt(d.slice(SR / 2).reduce((s, x) => s + x * x, 0) / (d.length - SR / 2));
+
+  //1. Stealing the only voice, mid-tone.
+  let ctx = new OfflineAudioContext(2, SR, SR), e = S.Engine.create(ctx, { maxVoices: 1, bank: false });
+  const sine = ctx.createBuffer(1, SR, SR); sine.getChannelData(0).forEach((_, i, d) => { d[i] = Math.sin(2 * Math.PI * 100 * i / SR); });
+  e.spawn(0, sine, { loop: true }); e.update(slots([[0, -1]]), 1);
+  ctx.suspend(0.5025).then(() => { e.spawn(1, sine, { loop: true }); e.update(slots([null, [0, -1]]), 2); ctx.resume(); });
+  let d = (await ctx.startRendering()).getChannelData(0);
+  const steal = { normal: step(d, 0.3, 0.49), atSteal: step(d, 0.49, 0.56) };
+
+  //2. The wind on your ears, through the real worklet: the right voice in the right ear, both ways round.
+  const ear = async (fz, slotX) => {
+    const c = new OfflineAudioContext(2, 2 * SR, SR), en = S.Engine.create(c, {});
+    await en.bank.whenReady;
+    en.setListener({ x: 0, y: 0, z: 0 }, { fx: 0, fy: 0, fz: fz, ux: 0, uy: 1, uz: 0 });
+    en.spawnTexture(0, { kind: 'recipe', recipe: Echo.core.texture.WindRecipe.recipeFor('ear'), drivers: { U: 10, Ufree: 10, Umean: 10, gain: 1 } });
+    en.update(slots([[slotX, 0]]), 1); en.bank.pump(true);
+    await new Promise(r => setTimeout(r, 100));            //the packet to reach the worklet
+    const b = await c.startRendering(); return { L: rms(b.getChannelData(0)), R: rms(b.getChannelData(1)) };
+  };
+  const ahead = await ear(-1, 0.09), behind = await ear(1, -0.09);
+  const ok = steal.atSteal < 3 * steal.normal && ahead.R > 10 * ahead.L && behind.R > 10 * behind.L;
+  window.result = { ok, steal, rightEar: { ahead, behind } };
+})().catch(err => { window.result = { ok: false, error: String(err && err.stack || err) }; })
+  .then(() => { document.getElementById('out').textContent = JSON.stringify(window.result, null, 2); });
+</script>

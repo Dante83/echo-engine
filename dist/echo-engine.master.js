@@ -24,7 +24,7 @@
   //acoustics in the audio thread. Feature code can read this to stay honest.
   Echo.PHILOSOPHY = 'bake-offline-drive-parameters-at-runtime';
 
-  Echo.VERSION = '0.1.0';
+  Echo.VERSION = '0.1.1';
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 //version — semver parse/compare helpers, used to detect soundscape.json/runtime
@@ -706,6 +706,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
     this.source = null;          //no BufferSource to stop — release() pauses the element
     this.stream = mediaEl;
+    mediaEl._echoVoice = this;   //the element's current owner, see stop()
     this.active = true;
     this._spawnedAt = this.ctx.currentTime;
     this._confirmed = false;
@@ -1019,9 +1020,14 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     if(this._texture) this._stopTexture(this.ctx.currentTime);
     //A stream has no BufferSource to stop — pause the element and let go of it, or the radio
     //keeps playing (and keeps downloading) after its voice was reclaimed.
+    //Unless another voice has since taken the element over (the station re-spawned while this
+    //voice was still fading): then it is that voice's to pause.
     if(this.stream){
-      try { this.stream.pause(); } catch(e){}
-      try { if(this.stream._echoNode) this.stream._echoNode.disconnect(); } catch(e){}
+      if(this.stream._echoVoice === this || !this.stream._echoVoice){
+        try { this.stream.pause(); } catch(e){}
+        try { if(this.stream._echoNode) this.stream._echoNode.disconnect(); } catch(e){}
+        this.stream._echoVoice = null;
+      }
       this.stream = null;
     }
     this.active = false;
@@ -1123,26 +1129,77 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.preDelay = opts.preDelay == null ? 0.012 : opts.preDelay; //seconds
     this.echoDensity = opts.echoDensity == null ? 1 : opts.echoDensity; //1 = dense wash
 
-    this.convolver = null;
+    this.convolver = null;                   //the current one (see setImpulse)
     this.fallback = null;
+    this._out = null;                        //the current convolver's fade gain
+    this._fadeUntil = 0;                     //ctx time the running crossfade ends
+    this._old = null;                        //what it is fading out
+    this._later = null;                      //a change asked for while it runs
 
     if(typeof ctx.createConvolver === 'function' && opts.parametric !== true){
-      this.convolver = ctx.createConvolver();
-      this.convolver.normalize = true;
       this.setImpulse(this.generateImpulse(
         { low: this.rt60Low, mid: this.rt60Mid, high: this.rt60High }, this.preDelay, this.echoDensity));
-      this.input.connect(this.convolver);
-      this.convolver.connect(this.wet);
     } else {
       this._buildParametricFallback();
     }
     this.wet.connect(this.output);
   }
 
+  //Changing rooms: how long the old room's reverb takes to hand over to the new one's.
+  var XFADE_SEC = 0.5;
+  var _curves = null;
+  function curves(){
+    if(_curves) return _curves;
+    var n = 65, up = new Float32Array(n), down = new Float32Array(n);
+    for(var i = 0; i < n; i++){ up[i] = Math.sin(i / (n - 1) * Math.PI / 2); down[i] = Math.cos(i / (n - 1) * Math.PI / 2); }
+    return (_curves = { up: up, down: down });
+  }
+
   //Frozen contract: drop in any IR (e.g. a baked probe IR) at runtime.
+  //
+  //A NEW convolver each time, crossfaded with the old (equal power: two noise IRs are
+  //uncorrelated). Swapping the buffer of a sounding convolver cuts its tail dead. One fade at a
+  //time; a change asked for meanwhile waits for it, and only the latest is kept.
   ReverbBus.prototype.setImpulse = function(buffer){
-    if(this.convolver) this.convolver.buffer = buffer;
+    if(this.fallback) return this;
+    var self = this, ctx = this.ctx, t = ctx.currentTime;
+    if(this._fading()){ this._later = function(){ self.setImpulse(buffer); }; return this; }
+    this._dropOld();
+    var conv = ctx.createConvolver(), out = ctx.createGain();
+    conv.normalize = true;
+    conv.buffer = buffer;
+    this.input.connect(conv); conv.connect(out); out.connect(this.wet);
+    if(this.convolver){
+      this._old = { conv: this.convolver, out: this._out };
+      if(t > 0){                                 //at time 0 nothing has sounded: just switch
+        out.gain.setValueCurveAtTime(curves().up, t, XFADE_SEC);
+        this._out.gain.setValueCurveAtTime(curves().down, t, XFADE_SEC);
+        this._fadeUntil = t + XFADE_SEC;
+        this._watch();
+      } else this._dropOld();
+    }
+    this.convolver = conv; this._out = out;
     return this;
+  };
+  ReverbBus.prototype._fading = function(){ return this.ctx.currentTime < this._fadeUntil; };
+  ReverbBus.prototype._dropOld = function(){
+    var o = this._old;
+    if(!o) return;
+    this._old = null;
+    try { this.input.disconnect(o.conv); } catch(e){}
+    try { o.conv.disconnect(); o.out.disconnect(); } catch(e){}
+  };
+  //Fade over (by the AUDIO clock, which a suspended context stops): unhook the old convolver, which
+  //otherwise keeps costing CPU, and make the change that was waiting.
+  ReverbBus.prototype._watch = function(){
+    var self = this;
+    setTimeout(function(){
+      if(self.ctx.state === 'closed') return;
+      if(self._fading()){ self._watch(); return; }
+      self._dropOld();
+      var f = self._later; self._later = null;
+      if(f) f();
+    }, Math.max(20, (this._fadeUntil - this.ctx.currentTime) * 1000 + 20));
   };
 
   //Retune the room from baked probe params at the listener (see bake/probe-field).
@@ -1165,7 +1222,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
                          Math.abs(M - this.rt60Mid) / this.rt60Mid,
                          Math.abs(H - this.rt60High) / this.rt60High);
       var dPre = Math.abs(preDelay - this.preDelay), dDen = Math.abs(d - this.echoDensity);
-      if(rel < 0.08 && dPre < 0.005 && dDen < 0.1) return this;
+      if(rel < 0.08 && dPre < 0.005 && dDen < 0.1){ this._later = null; return this; }
+      //Mid-crossfade: hold the request, not a generated IR (a walk asks four times a second).
+      if(this._fading()){
+        var self = this, want = { low: L, mid: M, high: H };
+        this._later = function(){ self.setRoom(want, preDelay, d); };
+        return this;
+      }
       this.rt60Low = L; this.rt60Mid = M; this.rt60High = H; this.rt60 = M;
       this.preDelay = preDelay; this.echoDensity = d;
       this.setImpulse(this.generateImpulse({ low: L, mid: M, high: H }, preDelay, d));
@@ -1278,6 +1341,10 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
 (function(S){
 
+  //Chains beyond `capacity`, so a stolen voice can finish its fade while the source that replaced
+  //it plays. `capacity` is still how many sources sound at once.
+  var SPARES = 8;
+
   function VoicePool(ctx, buses, opts){
     opts = opts || {};
     this.ctx = ctx;
@@ -1289,34 +1356,36 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.byId = Object.create(null); //sourceId → voice
     this._seq = 0;                   //monotonic allocation stamp for tie-breaking
     var voiceOpts = { smoothing: opts.smoothing };
-    for(var i = 0; i < this.capacity; i++){
+    for(var i = 0; i < this.capacity + SPARES; i++){
       var v = new S.SourceVoice(ctx, buses, voiceOpts);
       v._allocStamp = -1;
       this.voices.push(v);
     }
   }
 
-  //Bind a free/stolen voice to sourceId and return it. Returns null only if capacity 0.
+  //Bind a voice to sourceId and return it, evicting the quietest if `capacity` are in use.
+  //
+  //A voice taken from something still SOUNDING is never the one handed out: it is freed like any
+  //other, and fades on its own chain while the new source starts on a spare. Re-pointing the same
+  //chain pinned its gain to 0 mid-waveform, which is a click.
   VoicePool.prototype.allocate = function(sourceId){
-    if(this.byId[sourceId]) return this.byId[sourceId]; //already live → reuse
-
-    //Two passes over the free voices: prefer one whose release fade has finished, so a
-    //still-audible tail isn't cut short by being recycled. Only if every free voice is
-    //mid-fade do we take one anyway (play() cancels its ramp — see SourceVoice.play).
-    var free = null, fading = null, now = this.ctx.currentTime;
+    var have = this.byId[sourceId];
+    if(have && !have.active) return have;               //finished: reuse as it is
+    if(have) this.free(sourceId);                       //restarted while still sounding
+    else if(this.activeCount() >= this.capacity){
+      var victim = this._steal();
+      if(victim) this.free(victim.sourceId);
+    }
+    //Prefer a voice whose release fade is over; failing that the one nearest its end (only when
+    //more than SPARES voices are fading at once — play() then cancels its ramp).
+    var v = null, now = this.ctx.currentTime;
     for(var i = 0; i < this.voices.length; i++){
       var c = this.voices[i];
-      if(c.active || c.sourceId !== -1) continue;
-      if(c._releaseUntil <= now){ free = c; break; }
-      if(!fading) fading = c;
+      if(c.sourceId !== -1) continue;
+      if(c._releaseUntil <= now){ v = c; break; }
+      if(!v || c._releaseUntil < v._releaseUntil) v = c;
     }
-    var v = free || fading || this._steal();
     if(!v) return null;
-
-    if(v.sourceId !== -1) delete this.byId[v.sourceId]; //unbind a stolen voice
-    //Only fade what is actually sounding: a voice we stole mid-note earns the ramp, an
-    //already-finished one just gets reset (and play() re-pins its gain either way).
-    v.release(v.active ? this.releaseSec : 0);
     v.sourceId = sourceId;
     v._allocStamp = ++this._seq;
     this.byId[sourceId] = v;
@@ -1334,6 +1403,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     var victim = null;
     for(var i = 0; i < this.voices.length; i++){
       var v = this.voices[i];
+      if(v.sourceId === -1) continue;  //a spare, or one already fading out
       if(!victim) { victim = v; continue; }
       if(!v.active !== !victim.active){
         if(!v.active) victim = v;      //an ended one-shot beats anything still sounding
@@ -1351,6 +1421,19 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return victim;
   };
 
+  //Is a source at this gain worth a voice now? Yes while there is room; once full, only if it is
+  //clearly louder (+6 dB, the recipe bank's margin) than the one it would evict. Whoever retries
+  //every frame must ask this first: allocate() always evicts, so two sources over the budget
+  //otherwise take one voice from each other for ever, restarting each time.
+  var STEAL_MARGIN = 2;
+  VoicePool.prototype.admits = function(gain, dry){
+    if(this.activeCount() < this.capacity) return true;
+    var v = this._steal();
+    if(!v || !v.active) return !!v;
+    if(!v._dry !== !dry) return !!dry;     //a bed outranks a world source, never the reverse
+    return gain > v._lastGain * STEAL_MARGIN;
+  };
+
   VoicePool.prototype.get = function(sourceId){ return this.byId[sourceId] || null; };
 
   //`fadeSec` overrides the pool's default release for this one voice. A music crossfade needs
@@ -1359,7 +1442,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   VoicePool.prototype.free = function(sourceId, fadeSec){
     var v = this.byId[sourceId];
     if(!v) return;
-    v.release(fadeSec != null ? fadeSec : this.releaseSec);
+    //Only what is sounding earns a fade; a finished voice is just reset, and free at once.
+    v.release(v.active ? (fadeSec != null ? fadeSec : this.releaseSec) : 0);
     v._allocStamp = -1;
     //⚠ sourceId MUST go back to -1. allocate()'s free-scan skips anything with
     //`sourceId !== -1`, so leaving it set marked a freed voice busy forever: after the first
@@ -1402,8 +1486,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 //                          each one HRTF panner on the main thread (fixed cost, any voice count)
 //                 DIRECT   the loudest few each get an output of their own and a real HRTF
 //                          panner that follows them; a voice crossfades between bus and direct
-//                 HEAD     head-locked voices (at the listener): centred, like an HRTF panner
-//                          at the origin
+//                 HEAD     voices at the listener (the wind on each ear): straight to a stereo
+//                          bus, panned left/right; a voice that moves off crossfades to the above
 //Tables are generated HERE with RecipeVoice's own algorithms (same statistics, not the same
 //samples): shipping 11 modulators and 4 carriers across the thread boundary would be ~17 MB.
 //
@@ -1425,6 +1509,7 @@ Echo.core.worklet.recipeBankModule = function(G){
   var MOD_SR = 8000, MOD_SEC = 32, MOD_BASE_HZ = 8;
   var TAU_LAYER = 0.08, TAU_RATE = 0.25, TAU_SLOT = 0.02;
   var HEADER = 10, PER_LAYER = 8;   //per layer: amp, fc, q, modAmp, modRate, cents, wobRate, mix (BLEND)
+  var HEAD = -2;                    //in the packet's `direct` field
   var COLOURS = { white: 0, pink: 1, brown: 2, blue: 3 };
   var TYPES = { lowpass: 0, highpass: 1, bandpass: 2, none: 3 };
 
@@ -1435,7 +1520,8 @@ Echo.core.worklet.recipeBankModule = function(G){
 
   //--- tables: RecipeVoice's fillCarrier / bandNoise / fillModulator, verbatim in effect ---
   function makeCarrier(colour, sr){
-    var n = Math.floor(sr * CARRIER_SEC), d = new Float32Array(n), i, w;
+    var N = Math.floor(sr * CARRIER_SEC), x = Math.min(N >> 2, Math.floor(0.02 * sr));
+    var n = N + x, d = new Float32Array(n), i, w;
     if(colour === 1){
       var b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
       for(i = 0; i < n; i++){
@@ -1454,17 +1540,19 @@ Echo.core.worklet.recipeBankModule = function(G){
     } else {
       for(i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
     }
+    //THE WRAP: `x` extra samples blended into the START, so d[0] is what followed d[N−1] and the
+    //loop runs on through it (RecipeVoice.fillCarrier has the reasoning). Equal power.
+    for(i = 0; i < x; i++){ var th = i / x * Math.PI / 2; d[i] = d[N + i] * Math.cos(th) + d[i] * Math.sin(th); }
+    d = d.slice(0, N); n = N;
     var m = 0; for(i = 0; i < n; i++) m += d[i]; m /= n;
     var s = 0; for(i = 0; i < n; i++){ d[i] -= m; s += d[i] * d[i]; }
     var k = CARRIER_RMS / (Math.sqrt(s / n) || 1);
     for(i = 0; i < n; i++) d[i] *= k;
-    var x = Math.min(n >> 2, Math.floor(0.02 * (n / CARRIER_SEC)));
-    for(i = 0; i < x; i++){ var a = i / x; d[n - x + i] = d[n - x + i] * (1 - a) + d[i] * a; }
     return d;
   }
 
   function makeModulator(q){
-    var sharp = q / 10, n = MOD_SR * MOD_SEC, z = new Float32Array(n), d = new Float32Array(n), i;
+    var sharp = q / 10, N = MOD_SR * MOD_SEC, x = Math.floor(0.25 * MOD_SR), n = N + x, z = new Float32Array(n), d = new Float32Array(n), i;
     var a = Math.exp(-2 * Math.PI * MOD_BASE_HZ / MOD_SR), h = Math.exp(-2 * Math.PI * (MOD_BASE_HZ / 10) / MOD_SR);
     var l1 = 0, l2 = 0, hp = 0, prev = 0;
     for(i = 0; i < n; i++){
@@ -1483,8 +1571,9 @@ Echo.core.worklet.recipeBankModule = function(G){
       mm /= n;
       for(i = 0; i < n; i++) d[i] = d[i] / mm - 1;
     }
-    var x = Math.floor(0.25 * MOD_SR);
-    for(i = 0; i < x; i++){ var b = i / x; d[n - x + i] = d[n - x + i] * (1 - b) + d[i] * b; }
+    //The wrap again; linear, because a weighted average is what keeps m ≥ −1.
+    for(i = 0; i < x; i++){ var b = i / x; d[i] = d[N + i] * (1 - b) + d[i] * b; }
+    d = d.slice(0, N); n = N;
     var s1 = 0;
     for(i = 0; i < n; i++) s1 += 1 + d[i];
     s1 /= n;
@@ -1629,18 +1718,20 @@ Echo.core.worklet.recipeBankModule = function(G){
   //THE INPUT. 'add' / 'layers' / 'del' change what exists; 'p' is the per-pump parameter
   //packet: [count, then per voice: id, gain, lpf, hpf, send, panA, wA, wB, direct, nLayers,
   //then per layer: amp, fc, q, modAmp, modRate, cents, wobRate].
+  //`direct` is an output ≥ 0, −1 for the buses, or HEAD (−2): the voice is at the listener, and
+  //wA / wB are its LEFT and RIGHT gains instead of a bus pair.
   Bank.prototype.message = function(m){
     var V, i;
     if(m.t === 'add'){
       V = this.voices.get(m.id);
       if(!V){
-        V = { id: m.id, head: !!m.head, layers: [], gain: 0, tGain: 0, lpf: 22050, tLpf: 22050, hpf: 10, tHpf: 10,
+        V = { id: m.id, head: 0, tHead: 0, hL: 0, hR: 0, tHL: 0, tHR: 0, layers: [], gain: 0, tGain: 0, lpf: 22050, tLpf: 22050, hpf: 10, tHpf: 10,
               send: 0, tSend: 0, panA: 0, wA: 1, wB: 0, tWA: 1, tWB: 0, direct: -1, mix: 0, tMix: 0,
               lp: newBiq(), hp: newBiq(), clp: -1, chp: -1, dying: false, fresh: true, fade: 0, fadeLeft: 0,
               w: new Float32Array(this.buses), tw: new Float32Array(this.buses), pan: new Float32Array(this.scratch.length) };
         this.voices.set(m.id, V);
       }
-      V.dying = false; V.head = !!m.head;
+      V.dying = false;
       //A voice promoted out of VIRTUAL fades in over `fade` s rather than the slot's 20 ms:
       //it was already there, only quieter than 256 others, and must not pop in.
       if(m.fade > 0){ V.fade = m.fade; V.fadeLeft = m.fade; }
@@ -1712,16 +1803,22 @@ Echo.core.worklet.recipeBankModule = function(G){
         //nearest bus changed was only continuous for a slow drift: a source crossing a bus
         //boundary within one pump cut one bus off and started another — a click for anything
         //moving past you (measured: 60× the steady sample step for a source circling in 2 s).
-        var pa = b[o + 5] | 0, NB = this.buses;
-        V.tw.fill(0);
-        V.tw[pa % NB] = b[o + 6]; V.tw[(pa + 1) % NB] += b[o + 7];
+        var pa = b[o + 5] | 0, NB = this.buses, d = b[o + 8] | 0;
+        if(d === HEAD){
+          V.tHead = 1; V.tHL = b[o + 6]; V.tHR = b[o + 7];
+          if(V.head === 0){ V.hL = V.tHL; V.hR = V.tHR; }        //silent there until now: no glide from a stale pan
+        } else {
+          V.tHead = 0;
+          V.tw.fill(0);
+          V.tw[pa % NB] = b[o + 6]; V.tw[(pa + 1) % NB] += b[o + 7];
+          if(V.head === 1) V.w.set(V.tw);                        //likewise for the buses
+        }
         V.panA = pa;
         //DIRECT OUTPUT. ⚠ Never move a voice to a different direct channel while it is still
         //sounding on its old one: that is a hard cut on one channel and a step on another — a
         //CLICK, and at a 30 Hz pump flip-flopping between near-ties it was chattering static
         //beside the river (Dante, round 5; measured 124× the steady sample step). So: fade off
         //the old channel (back onto the buses) first; only once it is clear take the new one.
-        var d = b[o + 8] | 0;
         if(d >= 0){
           if(V.fresh){ V.direct = d; V.mix = 1; V.tMix = 1; }
           else if(d === V.direct){ V.tMix = 1; }
@@ -1729,7 +1826,7 @@ Echo.core.worklet.recipeBankModule = function(G){
           else V.tMix = 0;                                       //still on the old one: leave it first
         }
         else V.tMix = 0;
-        if(V.fresh){ V.lpf = V.tLpf; V.hpf = V.tHpf; V.send = V.tSend; V.mix = V.tMix; V.w.set(V.tw); V.fresh = false; }
+        if(V.fresh){ V.lpf = V.tLpf; V.hpf = V.tHpf; V.send = V.tSend; V.mix = V.tMix; V.w.set(V.tw); V.head = V.tHead; V.hL = V.tHL; V.hR = V.tHR; V.fresh = false; }
         var p = o + HEADER;
         for(var l = 0; l < nl && l < V.layers.length; l++, p += PER_LAYER){
           var L = V.layers[l];
@@ -1837,6 +1934,12 @@ Echo.core.worklet.recipeBankModule = function(G){
       //Faded off a direct output: let go of it (the main thread hands it to someone else).
       if(V.tMix === 0 && V.mix < 1e-4 && mx0 < 1e-4){ V.mix = 0; V.direct = -1; }
       var dg = (V.gain - g0) / n, gg = g0, dmx = (V.mix - mx0) / n, mx = mx0;
+      //HEAD share: 1 = all on the stereo head bus, 0 = all on the buses/direct, smoothed between.
+      var h0 = V.head, L0 = V.hL, R0 = V.hR;
+      V.head += (V.tHead - V.head) * kS; if(Math.abs(V.tHead - V.head) < 1e-4) V.head = V.tHead;
+      V.hL += (V.tHL - V.hL) * kS; V.hR += (V.tHR - V.hR) * kS;
+      var onHead = h0 > 0 || V.head > 0, allHead = h0 === 1 && V.head === 1;
+      var hh = h0, dh = (V.head - h0) / n, gL = L0, dL = (V.hL - L0) / n, gR = R0, dR = (V.hR - R0) / n;
       var rev = outs.rev, send = V.send;
       var dir = V.direct >= 0 && outs.direct ? outs.direct[V.direct] : null;
       var hL = outs.head ? outs.head[0] : null, hR = outs.head ? outs.head[1] : null;
@@ -1850,12 +1953,17 @@ Echo.core.worklet.recipeBankModule = function(G){
         gg += dg;
         s *= gg;
         if(rev) rev[j] += s * send;
-        if(V.head){ if(hL){ hL[j] += s * 0.70710678; hR[j] += s * 0.70710678; } pan[j] = 0; continue; }
         mx += dmx;
+        if(onHead){
+          hh += dh; gL += dL; gR += dR;
+          if(hL){ hL[j] += s * hh * gL; hR[j] += s * hh * gR; }
+          if(allHead) continue;
+          s *= 1 - hh;
+        }
         if(dir){ dir[j] += s * mx; pan[j] = s * (1 - mx); }
         else pan[j] = s;
       }
-      if(V.head) return;
+      if(allHead) return;
       //Into the buses: each weight ramps linearly across the block toward its smoothed target.
       var W = V.w, TW = V.tw;
       for(var c = 0; c < NB; c++){
@@ -2076,6 +2184,7 @@ Echo.core.worklet.recipeBankModule = function(G){
 
   Bank.HEADER = HEADER;
   Bank.PER_LAYER = PER_LAYER;
+  Bank.HEAD = HEAD;
 
   //--- the processor (only inside an AudioWorkletGlobalScope) ------------------------------
   //Outputs: 0 = buses (N ch), 1 = reverb (1 ch), 2 = head (2 ch), 3 = direct (K ch, if any).
@@ -2129,7 +2238,9 @@ if(typeof module !== 'undefined' && module.exports){ module.exports = Echo.core.
 //              into a ring of `buses` (16) world-fixed HRTF panners. A voice crossfades between
 //              the two, and a direct output is not handed to a new voice until the old one has
 //              faded off it.
-//  HEAD        head-locked voices (at the listener) go to a centred stereo bus.
+//  HEAD        voices at the listener go to a stereo bus, panned left/right by which side of the
+//              head they sit on (the wind on each ear). Decided every frame, not at spawn: a
+//              voice that starts beside you and moves off crossfades onto the panners.
 //
 //THE FRAME. Positions arrive listener-local in WORLD axes (Emitter: listener at the origin; the
 //AudioListener carries the head's orientation). So the bus panners sit at fixed world
@@ -2153,7 +2264,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   var MIN_GAIN = 1e-4;         //−80 dB: below this a record is not worth a voice
   var DIRECT_RELEASE_SEC = 0.15;
   var BUS_DIST_M = 10;
-  var HEAD_M = 0.5;
+  var HEAD_M = 0.5, HEAD_LEAVE_M = 0.6;   //in / out radius, so one hovering at the edge does not flip
+  var HEAD_OUT = -2;                      //the worklet's HEAD: goes in the packet's `direct` field
   //A SWAP across the render line (virtual ↔ rendered) is a crossfade, not a cut: the voice that
   //loses its place fades out over this, the one that gains it fades in over it. A source that
   //actually leaves (Engine.free) keeps its own short release.
@@ -2206,6 +2318,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.ready = false;
     this.failed = null;
     this.node = null;
+    this._right = { x: 1, y: 0, z: 0 };    //the listener's right ear, world axes (setOrientation)
     this._lastPump = -Infinity;
     this._pending = [];                    //structural messages for the next post
     this._directOwner = [];                //direct slot → record (or null)
@@ -2286,21 +2399,27 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   RecipeBank.clipBase = function(){
     if(Echo.config && Echo.config.waterClipBase) return Echo.config.waterClipBase.replace(/\/?$/, '/');
     if(SCRIPT_SRC && /\/src\/js\/core\/spatializer\/RecipeBank\.js/.test(SCRIPT_SRC)) return SCRIPT_SRC.replace(/src\/js\/core\/spatializer\/RecipeBank\.js.*$/, 'assets/water/');
-    //The built bundle (…/dist/echo-engine.v0.1.0.min.js): the repo layout puts assets/ beside dist/.
+    //The built bundle (…/dist/echo-engine.v0.1.1.min.js): the repo layout puts assets/ beside dist/.
     if(SCRIPT_SRC && /\/dist\/echo-engine[^\/]*\.js(?:[?#].*)?$/.test(SCRIPT_SRC)) return SCRIPT_SRC.replace(/dist\/echo-engine[^\/]*\.js.*$/, 'assets/water/');
     return '/echo-engine/assets/water/';
   };
+  //A failed download is tried again after 5 s, 10 s, 20 s … up to 5 min; its recipe plays the
+  //fallback meanwhile. `_clipFails[name]` = { n, at }; a clip the manifest does not list has no
+  //entry, and stays failed.
+  function retryDelay(n){ return Math.min(300, 5 * Math.pow(2, n - 1)); }
   function b64(str){ var bin = atob(str), u = new Uint8Array(bin.length); for(var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
   RecipeBank.prototype.clipState = function(name){ return (this._clips && this._clips[name]) || null; };
   RecipeBank.prototype._ensureClip = function(name){
     var C = this._clips || (this._clips = {});
-    if(C[name]) return C[name];
+    var F = this._clipFails || (this._clipFails = {}), f = F[name];
+    if(C[name] && !(C[name] === 'failed' && f && this.ctx.currentTime >= f.at)) return C[name];
     C[name] = 'loading';
     var self = this, base = RecipeBank.clipBase();
     var manifest = this._clipManifest || (this._clipManifest = fetch(base + 'water-clips.json').then(function(r){ if(!r.ok) throw new Error('water-clips.json ' + r.status); return r.json(); }));
+    manifest['catch'](function(){ if(self._clipManifest === manifest) self._clipManifest = null; });   //fetched afresh next time
     manifest.then(function(M){
       var e = M && M.clips && M.clips[name];
-      if(!e) throw new Error('no clip ' + name + ' in water-clips.json');
+      if(!e){ var none = new Error('no clip ' + name + ' in water-clips.json'); none.permanent = true; throw none; }
       return Promise.all([
         fetch(base + e.url).then(function(r){ if(!r.ok) throw new Error(e.url + ' ' + r.status); return r.arrayBuffer(); })
           .then(function(buf){ return self.ctx.decodeAudioData(buf); }),
@@ -2328,7 +2447,9 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       C[name] = 'ready';
     }).catch(function(err){
       C[name] = 'failed';
-      console.warn('[echo] water clip "' + name + '" unavailable, its recipe plays the synthetic fallback:', err && err.message || err);
+      var tries = (f ? f.n : 0) + 1;
+      if(err && err.permanent) delete F[name]; else F[name] = { n: tries, at: self.ctx.currentTime + retryDelay(tries) };
+      if(tries === 1) console.warn('[echo] water clip "' + name + '" unavailable, its recipe plays the synthetic fallback:', err && err.message || err);
     });
     return C[name];
   };
@@ -2465,6 +2586,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return r;
   };
 
+  //Which way the head's right side points, from Engine.setListener's {fx..uz}: forward × up.
+  RecipeBank.prototype.setOrientation = function(o){
+    var x = o.fy * o.uz - o.fz * o.uy, y = o.fz * o.ux - o.fx * o.uz, z = o.fx * o.uy - o.fy * o.ux;
+    var l = Math.sqrt(x * x + y * y + z * z);
+    if(l > 1e-6){ this._right.x = x / l; this._right.y = y / l; this._right.z = z / l; }
+  };
+
   RecipeBank.prototype.applySlot = function(id, floats, base){
     var r = this.records[id];
     if(!r) return;
@@ -2477,7 +2605,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     r.send = floats[base + F.reverbSend] || 0;
     r.x = floats[base + F.posX]; r.y = floats[base + F.posY]; r.z = floats[base + F.posZ];
     r.dry = !!((floats[base + F.flags] | 0) & T.FLAG_DRY);
-    r.head = (r.x * r.x + r.y * r.y + r.z * r.z) < HEAD_M * HEAD_M;
+    var hr = r.head ? HEAD_LEAVE_M : HEAD_M;
+    r.head = (r.x * r.x + r.y * r.y + r.z * r.z) < hr * hr;
   };
 
   RecipeBank.prototype.remove = function(id, fade){
@@ -2532,7 +2661,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
           //A brand-new source starts on the slot's own 20 ms ramp (like a node voice); one that
           //was waiting virtually is promoted with a crossfade.
           r.rendered = true; r.sigs = ls.key;
-          this._pending.push({ t: 'add', id: r.id, head: r.head, layers: ls.specs, fade: r.seen ? SWAP_FADE_SEC : 0 });
+          this._pending.push({ t: 'add', id: r.id, layers: ls.specs, fade: r.seen ? SWAP_FADE_SEC : 0 });
         } else if(ls.key !== r.sigs){
           r.sigs = ls.key;
           this._pending.push({ t: 'layers', id: r.id, layers: ls.specs });
@@ -2574,6 +2703,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       buf[o] = r.id; buf[o + 1] = num(r.gain, 0); buf[o + 2] = r.lpf; buf[o + 3] = r.hpf; buf[o + 4] = num(r.send, 0);
       buf[o + 5] = k; buf[o + 6] = Math.cos(fr * Math.PI / 2); buf[o + 7] = Math.sin(fr * Math.PI / 2);
       buf[o + 8] = r.direct; buf[o + 9] = L.length;
+      if(r.head){
+        //Equal power across the head by how far to one side it sits: −1 left ear, 0 middle, +1 right.
+        var hd = Math.sqrt(r.x * r.x + r.y * r.y + r.z * r.z), R = this._right;
+        var side = hd > 1e-4 ? Math.max(-1, Math.min(1, (r.x * R.x + r.y * R.y + r.z * R.z) / hd)) : 0;
+        var ha = (side + 1) * Math.PI / 4;
+        buf[o + 6] = Math.cos(ha); buf[o + 7] = Math.sin(ha); buf[o + 8] = HEAD_OUT;
+      }
       var p = o + H;
       for(var l = 0; l < L.length; l++, p += P){
         M.targets(L[l], recipe, drv, bundle, solo, t);
@@ -2759,6 +2895,12 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return v;
   };
 
+  //Should a source that has no voice be given one now? (Recipes: always, the bank ranks its own.)
+  Engine.prototype.admits = function(gain, dry, desc){
+    if(desc && desc.kind === 'recipe' && this.bank && !this.bank.failed) return true;
+    return this.pool.admits(gain, dry);
+  };
+
   //Apply one frame of params. Each slot i in [0,numSources) is sourceId i (slot index
   //IS the id, per the schema contract). Slots flagged inactive are skipped; a live voice
   //whose slot went inactive is freed so its PannerNode is reclaimed.
@@ -2811,6 +2953,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       L.setPosition(pos.x, pos.y, pos.z);
     }
     if(orient){
+      if(this.bank) this.bank.setOrientation(orient);
       if(L.forwardX){
         L.forwardX.setValueAtTime(orient.fx, t);
         L.forwardY.setValueAtTime(orient.fy, t);
@@ -2857,6 +3000,15 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var v = this.pool.voices[i];
       if(v.sourceId !== -1) this.pool.free(v.sourceId);
     }
+    return this;
+  };
+
+  //Finished with this engine for good: everything off and unhooked. The AudioContext is the
+  //caller's to close.
+  Engine.prototype.dispose = function(){
+    this.freeAll();
+    if(this.bank) this.bank.dispose();
+    try { this.master.disconnect(); } catch(e){}
     return this;
   };
 
@@ -4203,7 +4355,8 @@ Echo.core.emitters = Echo.core.emitters || {};
     opts = opts || {};
     E.Emitter.call(this, opts);
     this.kind = 'listener';
-    //Small offset from the head, listener-local (e.g. slightly in front). Default: dead
+    //Small offset from the head, listener-local: +x the right ear, +y up, −z ahead. toSlot
+    //turns it into world axes with the listener's own orientation. Default: dead
     //centre so HRTF is neutral and it reads as "inside the head."
     this.offset = opts.offset || { x: 0, y: 0, z: 0 };
     //DRY BY DEFAULT. probe-field's header has always said head-locked sources must be
@@ -4217,7 +4370,7 @@ Echo.core.emitters = Echo.core.emitters || {};
   ListenerAttachedEmitter.prototype.constructor = ListenerAttachedEmitter;
 
   ListenerAttachedEmitter.prototype.toSlot = function(out, base, listener, env){
-    var local = { x: this.offset.x, y: this.offset.y, z: this.offset.z };
+    var local = toWorldAxes(this.offset, listener && listener.orient);
     var dist = Math.sqrt(local.x * local.x + local.y * local.y + local.z * local.z);
     //No distance attenuation for head-attached audio: force ref distance so gain = volume.
     var savedModel = this.distanceModel; this.distanceModel = 'inverse';
@@ -4228,6 +4381,23 @@ Echo.core.emitters = Echo.core.emitters || {};
     out[base + F.posX] = local.x; out[base + F.posY] = local.y; out[base + F.posZ] = local.z;
     return out;
   };
+
+  //Slots carry WORLD axes (the AudioListener holds the head's rotation — see Emitter), so an
+  //offset given in the head's own axes has to be rotated by the head first, or the right ear
+  //stays on the world's +x side when you turn round. `o` = {fx,fy,fz, ux,uy,uz}; without one the
+  //head is at rest (facing −z), where the two frames agree.
+  function toWorldAxes(v, o){
+    if(!o) return { x: v.x, y: v.y, z: v.z };
+    //right = forward × up, then up again from those two, so a sloppy up vector cannot skew it.
+    var rx = o.fy * o.uz - o.fz * o.uy, ry = o.fz * o.ux - o.fx * o.uz, rz = o.fx * o.uy - o.fy * o.ux;
+    var rl = Math.sqrt(rx * rx + ry * ry + rz * rz);
+    if(!(rl > 1e-6)) return { x: v.x, y: v.y, z: v.z };
+    rx /= rl; ry /= rl; rz /= rl;
+    var ux = ry * o.fz - rz * o.fy, uy = rz * o.fx - rx * o.fz, uz = rx * o.fy - ry * o.fx;
+    return { x: v.x * rx + v.y * ux - v.z * o.fx,
+             y: v.x * ry + v.y * uy - v.z * o.fy,
+             z: v.x * rz + v.y * uz - v.z * o.fz };
+  }
 
   E.ListenerAttachedEmitter = ListenerAttachedEmitter;
 })(Echo.core.emitters);
@@ -4259,6 +4429,9 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     this.rng = opts.rng || Math.random;       //injectable for deterministic tests
     this.maxConcurrent = opts.maxConcurrent || 16; //global one-shot voice budget
     this._live = 0;                            //currently-sounding one-shots (host reports back)
+    //(x, z) → ground height, NaN where unknown. Optional; with it no one-shot is placed in the
+    //ground (see _aboveGround). The host sets it.
+    this.heightAt = opts.heightAt || null;
     //Strict mode: a pool tagged with a time/weather the host never reports goes SILENT
     //instead of firing unconditionally. Off by default — see core/conditions' header.
     this._condOpts = { requireContext: !!opts.requireContext };
@@ -4364,6 +4537,17 @@ Echo.core.ecotope = Echo.core.ecotope || {};
     if(Array.isArray(v)) return { x: v[0], y: v[1], z: v[2] };
     return v;
   }
+  //Lift a spawn that landed in the hillside to just above it: buried, terrain line of sight
+  //muffles it. Only ever raised (a bird above the valley floor stays up there), and not at all
+  //when the anchor itself is under the terrain — in a cave the heightfield is the roof, and the
+  //sound belongs in the cave with you.
+  var GROUND_CLEAR_M = 0.5;
+  EcotopeEngine.prototype._aboveGround = function(pos, anchor){
+    if(typeof this.heightAt !== 'function') return;
+    if(anchor.y < this.heightAt(anchor.x, anchor.z) - GROUND_CLEAR_M) return;
+    var min = this.heightAt(pos.x, pos.z) + GROUND_CLEAR_M;
+    if(pos.y < min) pos.y = min;             //NaN (unstreamed ground) compares false: left alone
+  };
   EcotopeEngine.prototype._descriptor = function(p, entry, sp, ctx){
     var listener = ctx.listener || { position: { x: 0, y: 0, z: 0 } };
     var lp = listener.position || { x: 0, y: 0, z: 0 };
@@ -4394,6 +4578,7 @@ Echo.core.ecotope = Echo.core.ecotope || {};
       }
       if(!ok) return null;   //nowhere in range is inside the region — stay quiet this tick
     }
+    this._aboveGround(pos, anchor);
     var d = {
       poolId: p.id,
       assetId: entry.assetId,
@@ -4519,7 +4704,15 @@ Echo.core.playlist = Echo.core.playlist || {};
     if(!t) return null;
     if(t.advanceAfterSec > 0) return t.advanceAfterSec;
     var d = this.durationOf(t.assetId);
-    return (d > 0) ? d : null;
+    //Seconds HEARD, not seconds of recording: at half speed a clip lasts twice as long.
+    //(advanceAfterSec above is already in heard seconds.)
+    return (d > 0) ? d / (t.playbackRate > 0 ? t.playbackRate : 1) : null;
+  };
+
+  //The crossfade a track of this length can carry: at most half of it. A track no longer than
+  //the crossfade otherwise triggers its successor at time 0 — a new track every frame.
+  Playlist.prototype._xfade = function(len){
+    return len > 0 ? Math.min(this.crossfadeSec, len / 2) : this.crossfadeSec;
   };
 
   //Region audibility, decided by the HOST (it owns the mask sampler) and pushed in here.
@@ -4601,10 +4794,11 @@ Echo.core.playlist = Echo.core.playlist || {};
     //With no gap the next track starts crossfadeSec BEFORE this one ends, so the two overlap
     //and the transition is seamless. With a gap we let this track finish first — overlapping
     //into silence would just clip its tail.
-    var trigger = (gap > 0) ? len : Math.max(0, len - this.crossfadeSec);
+    var xf = this._xfade(len);
+    var trigger = (gap > 0) ? len : len - xf;
     if(this._elapsed < trigger) return out;
 
-    out.push({ op: 'release', slot: this._slot, fadeSec: this.crossfadeSec });
+    out.push({ op: 'release', slot: this._slot, fadeSec: xf });
     if(gap > 0){
       this._hold = gap;
       this._playing = false;
@@ -4616,7 +4810,7 @@ Echo.core.playlist = Echo.core.playlist || {};
     this._slot = 1 - this._slot;
     this._elapsed = 0;
     this._len = null; this._gapNow = null;
-    out.push(this._playDesc(n2, this._slot, this.crossfadeSec));
+    out.push(this._playDesc(n2, this._slot, xf));
     this._pushPrefetch(out);
     return out;
   };
@@ -4625,7 +4819,7 @@ Echo.core.playlist = Echo.core.playlist || {};
     var t = this.tracks[i] || {};
     var d = {
       op: 'play', slot: slot, assetId: t.assetId,
-      fadeInSec: fadeInSec,
+      fadeInSec: Math.min(fadeInSec, this._xfade(this._trackLength(i))),
       maskId: this.maskId, bedRadius: this.bedRadius, dry: this.dry
     };
     if(t.volume != null) d.volume = t.volume;
@@ -5340,8 +5534,9 @@ Echo.core.texture = Echo.core.texture || {};
   //uses (what the FILTER then passes is the bench's business).
   var CARRIER_RMS = 0.25;
 
-  function fillCarrier(d, colour, r){
-    var i, n = d.length, w;
+  function fillCarrier(out, colour, r){
+    var i, N = out.length, x = Math.min(N >> 2, Math.floor(0.02 * (N / CARRIER_SEC)));
+    var n = N + x, d = new Float32Array(n), w;
     if(colour === 'pink'){
       //Paul Kellet's refined filter — the one wind-breaker started from.
       var b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
@@ -5366,18 +5561,20 @@ Echo.core.texture = Echo.core.texture || {};
     } else {
       for(i = 0; i < n; i++) d[i] = r() * 2 - 1;
     }
+    //THE WRAP. The table is made `x` samples too long and the extra is blended into the START:
+    //d[0] is then exactly what followed d[n−1], so the loop runs on through the wrap. (Blending
+    //the end toward d[0..x] instead left the wrap a step from d[x] back to d[0].) Equal power,
+    //since the two are uncorrelated.
+    for(i = 0; i < x; i++){
+      var th = i / x * Math.PI / 2;
+      d[i] = d[N + i] * Math.cos(th) + d[i] * Math.sin(th);
+    }
+    n = N;
     //Remove DC, then normalise.
     var m = 0; for(i = 0; i < n; i++) m += d[i]; m /= n;
     var s = 0; for(i = 0; i < n; i++){ d[i] -= m; s += d[i] * d[i]; }
     var k = CARRIER_RMS / (Math.sqrt(s / n) || 1);
-    for(i = 0; i < n; i++) d[i] *= k;
-    //⚠ A loop boundary is a step, and a step in noise is a click once per loop. Crossfade the
-    //last 20 ms into the first so the wrap is continuous.
-    var x = Math.min(n >> 2, Math.floor(0.02 * (n / CARRIER_SEC)));
-    for(i = 0; i < x; i++){
-      var a = i / x;
-      d[n - x + i] = d[n - x + i] * (1 - a) + d[i] * a;
-    }
+    for(i = 0; i < n; i++) out[i] = d[i] * k;
   }
 
   //--- modulators ------------------------------------------------------------------------
@@ -5403,8 +5600,8 @@ Echo.core.texture = Echo.core.texture || {};
   }
 
   //sharp 0 → tanh; sharp > 0 → normalised exponential with k = 1.6·sharp. Both have m ≥ -1.
-  function fillModulator(d, sharp, r){
-    var n = d.length, z = bandNoise(n, r), i;
+  function fillModulator(out, sharp, r){
+    var N = out.length, x = Math.floor(0.25 * MOD_SR), n = N + x, z = bandNoise(n, r), d = new Float32Array(n), i;
     if(!(sharp > 0)){
       for(i = 0; i < n; i++) d[i] = Math.tanh(z[i]);
     } else {
@@ -5413,17 +5610,19 @@ Echo.core.texture = Echo.core.texture || {};
       m /= n;
       for(i = 0; i < n; i++) d[i] = d[i] / m - 1;
     }
-    var x = Math.floor(0.25 * MOD_SR);
+    //The wrap, as in fillCarrier: the extra quarter second leads into the start. LINEAR here, not
+    //equal power, because a weighted average is what keeps m ≥ -1.
     for(i = 0; i < x; i++){
       var a = i / x;
-      d[n - x + i] = d[n - x + i] * (1 - a) + d[i] * a;
+      d[i] = d[N + i] * (1 - a) + d[i] * a;
     }
-    //The crossfade counts the head twice, and one big knock there shifts a heavy-tailed mean
+    n = N;
+    //The crossfade changes the head, and one big knock there shifts a heavy-tailed mean
     //by a few percent. Re-centre MULTIPLICATIVELY on (1 + m), which keeps m ≥ -1 exact.
     var s1 = 0;
     for(i = 0; i < n; i++) s1 += 1 + d[i];
     s1 /= n;
-    if(s1 > 0) for(i = 0; i < n; i++) d[i] = (1 + d[i]) / s1 - 1;
+    for(i = 0; i < n; i++) out[i] = s1 > 0 ? (1 + d[i]) / s1 - 1 : d[i];
   }
 
   function cache(ctx){
@@ -6819,6 +7018,8 @@ Echo.core.texture = Echo.core.texture || {};
   //least recently used out first. A variant is loaded WHOLE (all takes, every stem) on its first
   //miss, so the next one has its variety.
   WC.MAX_SAMPLES = 48000 * 240;
+  //A failed download is asked for again after 5 s, 10 s, 20 s … up to 5 min (n = failures so far).
+  function retryDelay(n){ return Math.min(300, 5 * Math.pow(2, n - 1)); }
 
   function Library(ctx, opts){
     opts = opts || {};
@@ -6836,21 +7037,27 @@ Echo.core.texture = Echo.core.texture || {};
 
   Library.prototype.load = function(){
     var self = this;
+    if(this._mpRetryAt != null && this._now() >= this._mpRetryAt){ this._mp = null; this._mpRetryAt = null; }
     if(this._mp) return this._mp;
     if(!this.fetch) return (this._mp = Promise.reject(new Error('no fetch')));
     this._mp = this.fetch(this.base + 'contact/contact-clips.json').then(function(r){
       if(!r.ok) throw new Error('contact-clips.json ' + r.status);
       return r.json();
     }).then(function(m){ self.manifest = m; m._cal = WC.calibrate(m); return m; });
-    this._mp['catch'](function(e){ console.warn('[echo] water contact clips unavailable:', e && e.message || e); });
+    this._mp['catch'](function(e){
+      self._mpFails = (self._mpFails || 0) + 1;
+      self._mpRetryAt = self._now() + retryDelay(self._mpFails);
+      if(self._mpFails === 1) console.warn('[echo] water contact clips unavailable (will retry):', e && e.message || e);
+    });
     return this._mp;
   };
 
   Library.prototype._clip = function(name){
     var self = this, C = this.clips[name];
-    if(C) return C;
-    var e = this.manifest && this.manifest.clips[name];
-    C = this.clips[name] = { st: e ? 'loading' : 'failed', buffer: null, used: 0 };
+    var again = C && C.st === 'failed' && C.retryAt != null && this._now() >= C.retryAt;
+    if(C && !again) return C;
+    var e = this.manifest && this.manifest.clips[name], fails = C ? C.fails : 0;
+    C = this.clips[name] = { st: e ? 'loading' : 'failed', buffer: null, used: 0, fails: fails, retryAt: null };
     if(!e) return C;
     this.fetch(this.base + e.url).then(function(r){ if(!r.ok) throw new Error(e.url + ' ' + r.status); return r.arrayBuffer(); })
       .then(function(b){ return new Promise(function(res, rej){ var p = self.ctx.decodeAudioData(b, res, rej); if(p && p.then) p.then(res, rej); }); })
@@ -6859,7 +7066,7 @@ Echo.core.texture = Echo.core.texture || {};
         C.buffer = buf; C.st = 'ready'; C.used = self._now();
         self.samples += buf.length;
         self._evict();
-      })['catch'](function(){ C.st = 'failed'; });
+      })['catch'](function(){ C.st = 'failed'; C.fails++; C.retryAt = self._now() + retryDelay(C.fails); });
     return C;
   };
   Library.prototype._now = function(){ return this.ctx && this.ctx.currentTime || 0; };
@@ -6924,14 +7131,14 @@ Echo.core.texture = Echo.core.texture || {};
   Player.prototype.play = function(req, pos, posSurface, gain){
     var hit = this.lib && this.lib.request(req);
     if(!hit || !this.adapter) return null;
-    var now = this.lib._now(), out = [];
+    var now = this.lib._now(), out = [], rate = req.rate > 0 ? req.rate : 1;
     for(var i = 0; i < hit.layers.length; i++){
       var L = hit.layers[i], P = L.at === 'surface' && posSurface ? posSurface : pos;
       var entry = { id: 'contact:' + req.set + ':' + (++this.n), kind: 'point', assetId: null, loop: false,
                     volume: L.gain * (gain == null ? 1 : gain), refDistance: 1, maxDistance: 80,
-                    playbackRate: req.rate || 1, inMedium: L.inMedium,
+                    playbackRate: rate, inMedium: L.inMedium,
                     position: { x: P.x, y: P.y, z: P.z }, buffer: L.buffer };
-      this.live.push({ entry: entry, at: now + L.delay, until: now + L.delay + L.buffer.duration + 0.1, on: false });
+      this.live.push({ entry: entry, at: now + L.delay, until: now + L.delay + L.buffer.duration / rate + 0.1, on: false });
       out.push(entry);
     }
     return out;
@@ -8122,8 +8329,9 @@ Echo.core.bake = Echo.core.bake || {};
 //
 //Coordinate convention (see Emitter.js): the AudioListener sits at the origin carrying
 //world ORIENTATION; emitters emit positions TRANSLATED by the listener position but kept
-//in world axes. So the resolver only needs the listener's POSITION — orientation is the
-//main-thread AudioListener's job. That keeps the Worker free of any rotation math.
+//in world axes, so for a placed source only the listener's POSITION matters: orientation is the
+//main-thread AudioListener's job. The one exception is a head-locked source, whose offset is in
+//the head's own axes and needs the orientation to become a world one (ListenerAttachedEmitter).
 
 Echo.core = Echo.core || {};
 Echo.core.worker = Echo.core.worker || {};
@@ -8184,6 +8392,7 @@ Echo.core.worker = Echo.core.worker || {};
     var p = pose && pose.position ? pose.position : pose;
     if(Array.isArray(p)) p = { x: p[0], y: p[1], z: p[2] };
     if(p) this.listener.position = { x: p.x || 0, y: p.y || 0, z: p.z || 0 };
+    if(pose && pose.orient) this.listener.orient = pose.orient;   //{fx,fy,fz,ux,uy,uz}; kept when absent
     return this;
   };
 
@@ -8479,8 +8688,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     //the Engine was handed because that is expressed in the listener's own frame.
     this.listenerFwd = fwd;
     this.listenerUp = up;
-    this.engine.setListener({ x: 0, y: 0, z: 0 },
-      { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z });
+    this.listenerOrient = { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z };
+    this.engine.setListener({ x: 0, y: 0, z: 0 }, this.listenerOrient);
   };
 
   //Start (or restart) the audio for one entry on slot `id`. Returns false only when the clip
@@ -8513,8 +8722,32 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     return true;
   };
 
+  //The author changed a live entry (volume, distances …): rebuild its emitter from it and leave the
+  //voice playing. Position needs no call, update() re-reads it every frame.
+  SceneAdapter.prototype.refresh = function(entry){
+    var L = this.live[entry.id];
+    if(!L) return;                       //not live yet: it will be built from the entry as it is
+    var em = this.buildEmitter(entry);
+    em.id = L.id;
+    L.emitter = em; L.entry = entry;
+  };
+
+  //_startVoice, if the source is loud enough to have a voice (Engine.admits). Refused, it stays live
+  //and silent, its slot still resolved, and is asked about again each frame. Its gain is the slot's:
+  //last frame's, or for a new entry the one sync() has just resolved. False only while loading.
+  SceneAdapter.prototype._startIfHeard = function(id, entry){
+    var E = this.engine, T = Echo.core.thread, b = id * T.FIELDS_PER_SOURCE;
+    var gain = this.floats[b + T.FIELD.gain], dry = !!(this.floats[b + T.FIELD.flags] & T.FLAG_DRY);
+    if(E.admits && !E.admits(gain, dry, entry.textureDesc)) return true;
+    if(!this._startVoice(id, entry)) return false;
+    //Ranked at its real level at once; at 0 the next newcomer in this same pass would evict it.
+    var v = E.pool && E.pool.get && E.pool.get(id);
+    if(v){ v._lastGain = gain; v._dry = dry; }
+    return true;
+  };
+
   //--- spawn/free diff against the active set --------------------------------
-  SceneAdapter.prototype.sync = function(activeEntries){
+  SceneAdapter.prototype.sync = function(activeEntries, env){
     var nowSet = Object.create(null), i;
     for(i = 0; i < activeEntries.length; i++){
       var entry = activeEntries[i], key = entry.id;
@@ -8530,7 +8763,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         //whether it still had a voice. Same for a source that simply ended, or was stolen.
         var hasV = this.engine.hasVoice ? this.engine.hasVoice(L.id) : (this.engine.pool && this.engine.pool.get && this.engine.pool.get(L.id));
         if(this.engine.pool && !hasV){
-          this._startVoice(L.id, L.entry || entry);
+          this._startIfHeard(L.id, L.entry || entry);
         }
         continue;
       }
@@ -8538,7 +8771,11 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(id == null) continue;                 //voice budget exhausted
       var em = this.buildEmitter(entry); em.id = id;
       if(this._los) Echo.core.los.forget(this._los, id);   //a new voice on this slot: no inherited occlusion
-      if(!this._startVoice(id, entry)){ this.freeIds.push(id); continue; } //asset still loading
+      em.toSlot(this.floats, id * Echo.core.thread.FIELDS_PER_SOURCE,
+                { position: this.listenerPos, orient: this.listenerOrient }, env);
+      if(!this._startIfHeard(id, entry)){
+        this.floats[id * Echo.core.thread.FIELDS_PER_SOURCE + Echo.core.thread.FIELD.flags] = 0;
+        this.freeIds.push(id); continue; } //asset still loading
       this.live[key] = { id: id, emitter: em, entry: entry };
     }
     //Free emitters that left the active set.
@@ -8560,6 +8797,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   //editor (it drives ThreadedEngine, never this adapter).
   SceneAdapter.prototype.tickEcotope = function(dt, env, assetResolver){
     if(!this.ecotope) return;
+    //Same ground the line of sight reads, so a spawn is never buried in it.
+    if(!this.ecotope.heightAt && this.heightAt) this.ecotope.heightAt = this.heightAt;
     var self = this, EM = Echo.core.emitters;
     if(!this._ecoHost){
       this._ecoHost = new Echo.runtime.EcotopeHost({
@@ -8729,10 +8968,10 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     //env doubles as the condition context: emitters whose authored condition doesn't match
     //the current time/weather/biome never enter the active set (and so fade out, not click).
-    var active = this.streamer ? this.streamer.update(this.listenerPos, env) : [];
+    var active = this.streamer ? this.streamer.update(this.listenerPos, env, this.extraEmitters) : [];
     if(opts.emitters) active = active.concat(opts.emitters);
     if(this.extraEmitters.length) active = active.concat(this.extraEmitters);
-    this.sync(active);
+    this.sync(active, env);
 
     if(this.ecotope) this.tickEcotope(dt, env, opts.ecotopeAsset);
     this.tickPlaylists(dt, env);
@@ -8760,7 +8999,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     }
 
     //Resolve every live emitter + one-shot into its slot; age out finished one-shots.
-    var num = 0, T = Echo.core.thread, fps = T.FIELDS_PER_SOURCE, listener = { position: this.listenerPos };
+    var num = 0, T = Echo.core.thread, fps = T.FIELDS_PER_SOURCE, listener = { position: this.listenerPos, orient: this.listenerOrient };
     for(var k in this.live){
       var L = this.live[k];
       //Refresh position from the (possibly moving) entry each frame — static manifest
@@ -8924,7 +9163,10 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   AFRAME.registerComponent('echo-soundscape', {
     schema: {
       src: { type: 'string', default: '' },           //soundscape.json manifest URL
+      //Least distance a clip streams at; an emitter that carries further keeps playing further out.
       streamRadius: { type: 'number', default: 64 },
+      //Decoded clips kept in memory. What is in range is always kept, even past this.
+      maxAssets: { type: 'number', default: 32 },
       //THE BUDGET, three numbers (2026-10-05). It used to be ONE — `maxVoices` sized both the
       //adapter's source ids and the node-graph voice pool — and at 24–48 the adapter ran out of
       //ids and silently skipped whatever came last (island-sholes' waterfalls).
@@ -8988,7 +9230,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
                                                 bankVoices: this.data.bankVoices, bankDirect: this.data.bankDirect });
       this.ecotope = this.data.ecotope ? new ECO.EcotopeEngine() : null;
       var RS = streaming();
-      this.streamer = RS ? new RS.SoundscapeStreamer({ audioContext: this.ctx, streamRadius: this.data.streamRadius }) : null;
+      this.streamer = RS ? new RS.SoundscapeStreamer({ audioContext: this.ctx, streamRadius: this.data.streamRadius, maxAssets: this.data.maxAssets }) : null;
       this.adapter = new RA.SceneAdapter({
         engine: this.engine, streamer: this.streamer, ecotope: this.ecotope,
         maxSources: Math.max(this.data.maxSources, this.data.maxVoices), envProvider: this._envProvider.bind(this)
@@ -9003,7 +9245,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //'water:w:<class>:…' (rivers: trickle/creek/river/rapids), 'water:fall:*', 'water:s:*'
       //(surf), 'water:l:*' (lake laps), 'water:underwater', 'water:sea:*' (the open sea ring).
       var self = this;
-      window.echo = {
+      this._console = window.echo = {
         who: function(n){ var w = self.adapter.who(n || 25); console.table(w); return w; },
         mute: function(){ var a = self.adapter.isolate({ mute: [].slice.call(arguments) }); console.log('echo: muted', a && a.mute); return a; },
         solo: function(){ var a = self.adapter.isolate({ solo: [].slice.call(arguments) }); console.log('echo: solo', a && a.solo); return a; },
@@ -9034,12 +9276,24 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       }) : null;
       this.contactPlayer = this.contact ? new WCm.Player(this.adapter, this.contact) : null;
 
-      //AudioContext needs a user gesture; resume on first interaction (and on enter-vr).
-      var resume = function(){ if(self.ctx.state === 'suspended') self.ctx.resume(); };
-      ['click', 'touchstart', 'keydown'].forEach(function(ev){
-        window.addEventListener(ev, resume, { once: true, passive: true });
-      });
-      sceneEl.addEventListener('enter-vr', resume);
+      //AudioContext needs a user gesture; resume on interaction (and on enter-vr). The listeners
+      //STAY: iOS puts the context in 'interrupted' for a call or a locked screen, any number of
+      //times, and each time it takes another resume. (iOS counts touchend as a gesture, not
+      //touchstart.) Once running, this is one comparison per event.
+      var resume = function(){
+        var st = self.ctx.state;
+        if(st === 'running' || st === 'closed' || document.hidden) return;
+        var p = self.ctx.resume();
+        if(p && p['catch']) p['catch'](function(){});       //not a gesture after all: the next one will do
+      };
+      this._offResume = [];
+      var listen = function(target, ev){
+        target.addEventListener(ev, resume, { passive: true });
+        self._offResume.push(function(){ target.removeEventListener(ev, resume); });
+      };
+      ['click', 'touchstart', 'touchend', 'keydown'].forEach(function(ev){ listen(window, ev); });
+      listen(document, 'visibilitychange');
+      listen(sceneEl, 'enter-vr');
 
       if(this.data.src && !this.streamer){
         console.error('[echo] echo-soundscape: src given but runtime/streaming/SoundscapeStreamer.js ' +
@@ -9047,6 +9301,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         this.ready = true;   //still useful: echo-emitter, ecotope and the wind layer need no manifest
       } else if(this.data.src){
         this.streamer.load(this.data.src).then(function(m){
+          if(self._removed) return;
           self._applyManifest(m);
           self.ready = true;
           console.info('[echo] soundscape ready: ' + m.assets.length + ' assets, ' + m.emitters.length + ' emitters');
@@ -9054,6 +9309,19 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       } else {
         this.ready = true; //manifest-less: echo-emitter / ecotope only
       }
+    },
+
+    //Changes on a running scene. A-Frame also calls this once straight after init, with everything
+    //already applied. What sizes the engine (maxSources, maxVoices, bankVoices, bankDirect), `src`
+    //and the on/off switches of whole layers are read at init only: remove and re-add for those.
+    update: function(old){
+      if(!old || old.masterGain === undefined) return;
+      var d = this.data;
+      if(d.masterGain !== old.masterGain) this.engine.setMasterGain(d.masterGain);
+      if(this.streamer){ this.streamer.streamRadius = d.streamRadius; this.streamer.cache.maxEntries = d.maxAssets; }
+      if(this.wind) this.wind.gain = d.windGain;
+      if(this.water){ this.water.gain = d.waterGain; this.water.splashGain = d.splashGain; }
+      if(d.terrainSelector !== old.terrainSelector) this._api = null;
     },
 
     //Register manifest-provided ecotope pools + material/biome overrides.
@@ -9175,6 +9443,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(this.data.terrainOcclusion && this.adapter && !this.adapter.heightAt) this.adapter.heightAt = heightAt;
       if(this.water) this.water.heightAt = heightAt;
       if(this.wind) this.wind.heightAt = heightAt;   //the near-ground lee at your ears
+      if(this.ecotope) this.ecotope.heightAt = heightAt;   //one-shots stay out of the ground
     },
 
     //Asset resolver for ecotope one-shots (cached buffer, kick a fetch if missing).
@@ -9288,8 +9557,13 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(this._offImpact){ this._offImpact(); this._offImpact = null; }
       if(this.water) this.water.clear();
       if(this.contactPlayer) this.contactPlayer.clear();
-      if(this.engine) this.engine.freeAll();
+      if(this.engine) this.engine.dispose();
       if(Echo.runtime.adapters._active === this) Echo.runtime.adapters._active = null;
+      if(window.echo === this._console) delete window.echo;
+      this._removed = true;
+      this._offResume.forEach(function(off){ off(); });
+      //Browsers allow only a handful of open contexts; a scene that comes and goes runs out.
+      if(this.ctx.state !== 'closed'){ var p = this.ctx.close(); if(p && p['catch']) p['catch'](function(){}); }
     }
   });
 
@@ -9304,9 +9578,17 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       maxDistance: { type: 'number', default: 10000 }
     },
 
-    init: function(){
-      this._scene = Echo.runtime.adapters._active || null;
-      if(!this._scene){ console.warn('[echo] echo-emitter needs an echo-soundscape on the scene'); return; }
+    init: function(){ this._entry = null; this._scene = null; this._attach(); },
+
+    //⚠ A-Frame initialises CHILDREN BEFORE THE SCENE'S OWN COMPONENTS, so in the ordinary page (the
+    //README's) there is no echo-soundscape yet when this runs. tick keeps looking, and finds a new
+    //one if the soundscape is removed and put back.
+    _attach: function(){
+      var scene = Echo.runtime.adapters._active || null;
+      if(scene === this._scene) return;
+      this._detach();
+      this._scene = scene;
+      if(!scene) return;
       this._entry = {
         id: 'emitter-' + this.el.id + '-' + Math.random().toString(36).slice(2),
         kind: this.data.kind, assetId: this.data.assetId || null,
@@ -9314,22 +9596,52 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         refDistance: this.data.refDistance, maxDistance: this.data.maxDistance,
         position: [0, 0, 0]
       };
-      this._scene.adapter.extraEmitters.push(this._entry);
-      //Ensure the asset is fetched so sync() can spawn it once decoded.
-      if(this._entry.assetId != null && this._scene.streamer) this._scene.streamer.ensureAsset(this._entry.assetId);
+      this._place();
+      //The adapter hands extraEmitters to the streamer each frame, which fetches the clip (once the
+      //manifest is in) and keeps it.
+      scene.adapter.extraEmitters.push(this._entry);
     },
 
-    tick: function(){
-      if(!this._entry) return;
-      var p = this.el.object3D.position; //(local; world-tracking refinement is a forward note)
-      this._entry.position[0] = p.x; this._entry.position[1] = p.y; this._entry.position[2] = p.z;
+    _detach: function(){
+      if(this._scene && this._entry){
+        var arr = this._scene.adapter.extraEmitters, i = arr.indexOf(this._entry);
+        if(i >= 0) arr.splice(i, 1);
+      }
+      this._entry = null; this._scene = null;
     },
 
-    remove: function(){
-      if(!this._scene || !this._entry) return;
-      var arr = this._scene.adapter.extraEmitters, i = arr.indexOf(this._entry);
-      if(i >= 0) arr.splice(i, 1);
-    }
+    //Where the entity is in the WORLD, parents and all. Read off the matrix: getWorldPosition wants
+    //a THREE.Vector3.
+    _place: function(){
+      var o = this.el.object3D, p = this._entry.position;
+      o.updateWorldMatrix(true, false);
+      var m = o.matrixWorld.elements;
+      p[0] = m[12]; p[1] = m[13]; p[2] = m[14];
+    },
+
+    update: function(old){
+      var e = this._entry, d = this.data;
+      if(!e || !old || old.kind === undefined) return;      //first call: init has just built it
+      if(d.assetId !== old.assetId || d.kind !== old.kind || d.loop !== old.loop){
+        this._detach(); this._attach();                     //another sound: a new voice
+        return;
+      }
+      e.volume = d.volume; e.refDistance = d.refDistance; e.maxDistance = d.maxDistance;
+      this._scene.adapter.refresh(e);
+    },
+
+    tick: function(time){
+      this._attach();
+      if(this._entry){ this._place(); return; }
+      //Still none after a few seconds: probably forgotten, so say so (once).
+      if(this._since == null) this._since = time;
+      if(!this._warned && time - this._since > 5000){
+        this._warned = true;
+        console.warn('[echo] echo-emitter needs an echo-soundscape on the scene');
+      }
+    },
+
+    remove: function(){ this._detach(); }
   });
 })();
 
@@ -9368,7 +9680,11 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
     this.maxEntries = maxEntries || 32;
     this.map = new Map();
     this._tick = 0;
+    this.pinned = new Set();   //ids that may not be evicted: whatever is in range now
   }
+  //Room kept for clips nothing in range names (the next song, one-shots) when the in-range set
+  //alone fills the cache.
+  var SPARE = 8;
   AssetCache.prototype.get = function(id){
     var e = this.map.get(id);
     if(e){ e.lastUsed = ++this._tick; return e.buffer; }
@@ -9379,11 +9695,17 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
     this.map.set(id, { buffer: buffer, lastUsed: ++this._tick });
     this._evict();
   };
+  //⚠ Never a pinned clip, even past maxEntries. With more clips in range than entries, evicting one
+  //of them only made the next update fetch it again and evict another, for ever.
   AssetCache.prototype._evict = function(){
-    if(this.map.size <= this.maxEntries) return;
-    var oldestKey = null, oldest = Infinity;
-    this.map.forEach(function(e, k){ if(e.lastUsed < oldest){ oldest = e.lastUsed; oldestKey = k; } });
-    if(oldestKey != null) this.map['delete'](oldestKey);
+    var pinned = this.pinned, limit = this.maxEntries;
+    if(pinned.size) limit = Math.max(limit, pinned.size + SPARE);
+    while(this.map.size > limit){
+      var oldestKey = null, oldest = Infinity;
+      this.map.forEach(function(e, k){ if(e.lastUsed < oldest && !pinned.has(k)){ oldest = e.lastUsed; oldestKey = k; } });
+      if(oldestKey == null) return;
+      this.map['delete'](oldestKey);
+    }
   };
   R.AssetCache = AssetCache;
 
@@ -9422,16 +9744,37 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
   //active set, i.e. gating happens at ACTIVATION, not per-frame on the gain: it costs
   //nothing per frame, and the voice release fade turns "deactivated" into a fade-out rather
   //than a click. Omit ctx (or pass null) and conditions are ignored entirely.
-  R.selectActive = function(emitters, listenerPos, radius, ctx){
-    var r2 = radius * radius, out = [], C = Echo.core && Echo.core.conditions;
+  //
+  //`radius` is the least distance; an emitter that states a maxDistance is kept for as far as it
+  //can be heard (audibleReach), or a waterfall meant to carry 200 m stops dead at 64.
+  R.selectActive = function(emitters, listenerPos, radius, ctx, assetIndex){
+    var out = [], C = Echo.core && Echo.core.conditions;
     for(var i = 0; i < emitters.length; i++){
       var e = emitters[i];
       if(ctx && e.condition && C && !C.matches(e.condition, ctx)) continue;
       if(!e.position){ out.push(e); continue; } //line/area: always candidate
       var dx = e.position[0] - listenerPos.x, dy = e.position[1] - listenerPos.y, dz = e.position[2] - listenerPos.z;
-      if(dx * dx + dy * dy + dz * dz <= r2) out.push(e);
+      var reach = Math.max(radius, R.audibleReach(e, assetIndex));
+      if(dx * dx + dy * dy + dz * dz <= reach * reach) out.push(e);
     }
     return out;
+  };
+
+  //How far an entry carries: where its falloff reaches AUDIBLE_EPS, and never past its maxDistance.
+  //maxDistance alone will not do, because exporters write 10000 for "no limit" and the whole world
+  //would stream. 0 when it states none.
+  var AUDIBLE_EPS = 0.01;      //−40 dB
+  R.audibleReach = function(e, assetIndex){
+    var max = e.maxDistance;
+    if(!(max > 0)) return 0;
+    var model = e.distanceModel || 'inverse';
+    if(model !== 'inverse' && model !== 'exponential') return max;     //linear ends there; a line carries
+    var over = R.assetVolume(e, assetIndex) / AUDIBLE_EPS;
+    if(!(over > 1)) return 0;
+    var ref = e.refDistance == null ? 1 : e.refDistance, roll = e.rolloff == null ? 1 : e.rolloff;
+    if(!(roll > 0)) return max;
+    var d = model === 'inverse' ? ref * (1 + (over - 1) / roll) : ref * Math.pow(over, 1 / roll);
+    return Math.min(max, d);
   };
 
   //Index a manifest's assets by id — the lookup assetVolume needs, hoisted so callers
@@ -9479,7 +9822,8 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
     this.cache = new AssetCache(opts.maxAssets || 32);
     this.manifest = null;
     this.inFlight = new Set();
-    this.failed = new Set();
+    this.failed = new Map();     //assetId → { n, until }: asked for again after `until` (see noteFailure)
+    this.now = opts.now || function(){ return Date.now() / 1000; };
 
     var self = this;
     this.fetcher = opts.fetcher || ((typeof fetch !== 'undefined') ? fetch.bind(globalThis) : null);
@@ -9488,6 +9832,15 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
       return self.ctx.decodeAudioData(arrayBuffer);
     };
   }
+
+  //NEGATIVE CACHE WITH A WAY BACK. A failed fetch is not repeated every frame, but it is not
+  //remembered for the session either: one dropped connection used to silence a clip for good.
+  //Retried after 5 s, 10 s, 20 s … up to 5 minutes.
+  function noteFailure(map, key, now){
+    var f = map.get(key), n = (f ? f.n : 0) + 1;
+    map.set(key, { n: n, until: now + Math.min(300, 5 * Math.pow(2, n - 1)) });
+  }
+  function resting(map, key, now){ var f = map.get(key); return !!f && now < f.until; }
 
   SoundscapeStreamer.prototype.load = function(url){
     var self = this;
@@ -9557,14 +9910,14 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
   SoundscapeStreamer.prototype.updateMasks = function(listenerPos){
     var set = this.masks, MK = Echo.core.masks;
     if(!set || !MK || !this.fetcher || !listenerPos) return;
-    if(this._maskInFlight == null){ this._maskInFlight = 0; this._maskFailed = {}; }
+    if(this._maskInFlight == null){ this._maskInFlight = 0; this._maskFailed = new Map(); this._maskLoading = new Set(); }
     for(var maskId in set.index){
       if(!set.index.hasOwnProperty(maskId)) continue;
       var need = MK.tilesNeeded(set, maskId, listenerPos.x, listenerPos.z, this.maskRing || 1);
       for(var i = 0; i < need.length; i++){
         if(this._maskInFlight >= MASK_CONCURRENCY) return;
         var key = maskId + ':' + need[i];
-        if(this._maskFailed[key]) continue;                  //negative cache: no re-hammering
+        if(this._maskLoading.has(key) || resting(this._maskFailed, key, this.now())) continue;
         this._fetchMaskTile(set, maskId, need[i], key);
       }
     }
@@ -9575,19 +9928,24 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
     var rel = MK.tileUrl(set, maskId, tileIdx);
     var url = /^https?:|^\//.test(rel) ? rel : this.baseUrl + rel;
     this._maskInFlight++;
+    this._maskLoading.add(key);
     //`priority` is a hint modern browsers honour and older ones ignore — harmless either way.
     this.fetcher(url, { priority: 'low' })
       .then(function(r){ if(!r.ok) throw new Error('mask tile HTTP ' + r.status); return r.blob(); })
       .then(function(blob){ return MK.decodePNG(blob, set.n); })
       .then(function(px){
-        self._maskInFlight--;
-        if(!px){ self._maskFailed[key] = 1; return; }
+        if(!px) throw new Error('mask tile did not decode');
+        self._maskInFlight--; self._maskLoading['delete'](key); self._maskFailed['delete'](key);
         MK.putTile(set, maskId, tileIdx, px);
         //The threaded path holds its OWN copy of the set behind a postMessage, so a tile that
         //only lands here would leave the worker sampling an empty region forever. Hosts wire
         //this to ThreadedEngine.setMaskTile.
         if(self.onMaskTile) self.onMaskTile(+maskId, tileIdx, px);
-      })['catch'](function(){ self._maskInFlight--; self._maskFailed[key] = 1; });
+      })['catch'](function(){
+        if(!self._maskLoading['delete'](key)) return;        //it arrived; a later step threw
+        self._maskInFlight--;
+        noteFailure(self._maskFailed, key, self.now());
+      });
   };
 
   //The loaded manifest's assets keyed by id (built once at load). Consumers fold per-clip
@@ -9601,11 +9959,11 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
   };
 
   //Resolve an asset to a decoded AudioBuffer, fetching+decoding+caching on first need.
-  //Returns Promise<AudioBuffer|null>. Negative-cached on failure (no re-hammering).
+  //Returns Promise<AudioBuffer|null>. A failure is retried later, not at once (noteFailure).
   SoundscapeStreamer.prototype.ensureAsset = function(assetId){
     var cached = this.cache.get(assetId);
     if(cached) return Promise.resolve(cached);
-    if(this.failed.has(assetId)) return Promise.resolve(null);
+    if(resting(this.failed, assetId, this.now())) return Promise.resolve(null);
     if(this.inFlight.has(assetId)) return Promise.resolve(null); //already loading this tick
     var url = this.assetUrl(assetId);
     if(!url || !this.fetcher) return Promise.resolve(null);
@@ -9614,20 +9972,25 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
     return this.fetcher(url)
       .then(function(r){ if(!r.ok) throw new Error('asset HTTP ' + r.status); return r.arrayBuffer(); })
       .then(function(ab){ return self.decode(ab); })
-      .then(function(buf){ self.cache.set(assetId, buf); self.inFlight['delete'](assetId); return buf; })
-      ['catch'](function(){ self.failed.add(assetId); self.inFlight['delete'](assetId); return null; });
+      .then(function(buf){ self.cache.set(assetId, buf); self.inFlight['delete'](assetId); self.failed['delete'](assetId); return buf; })
+      ['catch'](function(){ noteFailure(self.failed, assetId, self.now()); self.inFlight['delete'](assetId); return null; });
   };
 
   //Per-frame: compute the in-range emitter set and kick off any missing asset loads.
   //Returns the active emitter manifest entries (the adapter spawns/frees against this).
   //`ctx` (optional) is the world situation authored conditions are tested against — pass the
   //adapter's env straight through; it already carries biome and whatever the host set.
-  SoundscapeStreamer.prototype.update = function(listenerPos, ctx){
+  //`extra` (optional) are the host's own always-live entries (echo-emitter): their clips are asked
+  //for and kept on the same terms, every frame until they are here.
+  SoundscapeStreamer.prototype.update = function(listenerPos, ctx, extra){
     if(!this.manifest) return [];
-    var active = R.selectActive(this.manifest.emitters, listenerPos, this.streamRadius, ctx);
-    for(var i = 0; i < active.length; i++){
-      if(active[i].assetId != null) this.ensureAsset(active[i].assetId);
-    }
+    var active = R.selectActive(this.manifest.emitters, listenerPos, this.streamRadius, ctx, this._assetById);
+    var pinned = this.cache.pinned, i;
+    pinned.clear();
+    for(i = 0; i < active.length; i++) if(active[i].assetId != null) pinned.add(active[i].assetId);
+    for(i = 0; extra && i < extra.length; i++) if(extra[i].assetId != null) pinned.add(extra[i].assetId);
+    var self = this;
+    pinned.forEach(function(id){ self.ensureAsset(id); });
     //Painted regions follow the listener, not the emitter radius: an area emitter has no
     //position to be "in range" of, so its mask is what decides audibility.
     this.updateMasks(listenerPos);
@@ -9653,7 +10016,7 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
     var key = assetId + ':' + kind;
     this._textures = this._textures || {};
     var c = this._textures[key];
-    if(c) return c.desc || null;
+    if(c && !(c.retryAt != null && this.now() >= c.retryAt)) return c.desc || null;
 
     var entry = null, list = this.manifest.textures;
     for(var i = 0; i < list.length; i++){
@@ -9661,12 +10024,13 @@ Echo.runtime.streaming = Echo.runtime.streaming || {};
     }
     if(!entry || !entry.url){ this._textures[key] = { desc: null }; return null; }
 
-    var self = this, slot = this._textures[key] = { pending: true, desc: null };
+    var self = this, fails = (c && c.fails || 0) + 1;
+    var slot = this._textures[key] = { pending: true, desc: null, fails: fails, retryAt: null };
     var url = /^https?:|^\//.test(entry.url) ? entry.url : this.baseUrl + entry.url;
     (this.fetcher || fetch)(url)
-      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(r){ if(!r.ok) throw new Error('texture HTTP ' + r.status); return r.json(); })
       .then(function(doc){ slot.desc = _inflateTexture(doc); slot.pending = false; },
-            function(){ slot.pending = false; });
+            function(){ slot.pending = false; slot.retryAt = self.now() + Math.min(300, 5 * Math.pow(2, fails - 1)); });
     return null;
   };
 
@@ -9827,16 +10191,8 @@ Echo.runtime = Echo.runtime || {};
     } else {
       //No Worker: resolve on the main thread, straight into our own snapshot buffer.
       this.resolver = new Echo.core.worker.PhysicsResolver({ maxSources: this.maxSources });
-      //Replay driver state set before start() — or before a stop()/start() cycle, which
-      //discards the previous resolver (mirrors _fallbackToMainThread's resume).
-      this.resolver.setListener(this._lastListenerPos);
-      if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
-      if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
-      if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
-      if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
-      if(this._lastLos) this.resolver.setLineOfSight(this._lastLos);
-      if(this._lastMasks) this.resolver.setMasks(this._lastMasks);
     }
+    this._replayState();
 
     var boot = Promise.resolve();
     if(this.useWorklet){
@@ -9926,16 +10282,22 @@ Echo.runtime = Echo.runtime || {};
     this.reader = null;
 
     this.resolver = new Echo.core.worker.PhysicsResolver({ maxSources: this.maxSources });
-    this.resolver.setListener(this._lastListenerPos);
-    if(this._lastEnv) this.resolver.setEnv(this._lastEnv);
-    if(this._lastMedium) this.resolver.setMedium(this._lastMedium.name ? Echo.core.medium[this._lastMedium.name] : null, this._lastMedium.amount);
-    if(this._lastEmitters) this.resolver.setEmitters(this._lastEmitters);
-    if(this._lastProbeField) this.resolver.setProbeField(this._lastProbeField);
-    if(this._lastLos) this.resolver.setLineOfSight(this._lastLos);
-    if(this._lastMasks) this.resolver.setMasks(this._lastMasks);
-    if(this._lastOrient) this.engine.setListener({ x: 0, y: 0, z: 0 }, this._lastOrient);
+    this._replayState();
     this._loop();
     return this;
+  };
+
+  //Hand the current producer (worker or resolver) everything the caller has already said: state
+  //set before start(), before a stop()/start() cycle, or before a worker failed. Through the
+  //setters themselves, so every path gets the same list — the worker used to get none of it.
+  ThreadedEngine.prototype._replayState = function(){
+    this.setListener(this._lastListenerPos, this._lastOrient);
+    if(this._lastEnv) this.setEnv(this._lastEnv);
+    if(this._lastMedium) this.setMedium(this._lastMedium.name, this._lastMedium.amount);
+    if(this._lastMasks) this.setMasks(this._lastMasks);
+    if(this._lastEmitters) this.setEmitters(this._lastEmitters);
+    if(this._lastProbeField) this.setProbeField(this._lastProbeField);
+    if(this._lastLos) this.setLineOfSight(this._lastLos);
   };
 
   //--- driver API (same surface regardless of path) --------------------------
@@ -9951,8 +10313,8 @@ Echo.runtime = Echo.runtime || {};
   ThreadedEngine.prototype.setListener = function(worldPos, orient){
     this._lastListenerPos = worldPos; if(orient) this._lastOrient = orient;
     this.engine.setListener({ x: 0, y: 0, z: 0 }, orient);
-    if(this.worker) this.worker.postMessage({ cmd: 'listener', position: [worldPos.x, worldPos.y, worldPos.z] });
-    else if(this.resolver) this.resolver.setListener(worldPos);
+    if(this.worker) this.worker.postMessage({ cmd: 'listener', position: [worldPos.x, worldPos.y, worldPos.z], orient: orient || null });
+    else if(this.resolver) this.resolver.setListener({ position: worldPos, orient: orient });
     return this;
   };
 
@@ -10009,6 +10371,8 @@ Echo.runtime = Echo.runtime || {};
   ThreadedEngine.prototype.tickEcotope = function(dt, ctx, resolve){
     if(!this._ecoHost) return null;
     this._ecoResolve = resolve || null;
+    var eco = this._ecoHost.engine;          //spawns stay above the ground (EcotopeEngine.heightAt)
+    if(eco && !eco.heightAt && this._lastLos && this._lastLos.heightAt) eco.heightAt = this._lastLos.heightAt;
     return this._ecoHost.tick(dt, ctx, this._lastListenerPos);
   };
 
@@ -10250,9 +10614,10 @@ Echo.runtime = Echo.runtime || {};
       var cg = P.gainOf ? P.gainOf(sp.assetId) : null;
       var vol = cg == null ? sp.volume : (sp.volume != null ? sp.volume : 1) * cg;
       if(P.spawn) P.spawn(id, buf, { playbackRate: sp.playbackRate, volume: vol });
+      var rate = sp.playbackRate > 0 ? sp.playbackRate : 1;   //pitched down = longer
       this.live.push({
         id: id, assetId: sp.assetId, poolId: sp.poolId,
-        age: 0, ttl: (buf && buf.duration) ? buf.duration + 0.05 : this.defaultTtl,
+        age: 0, ttl: (buf && buf.duration) ? buf.duration / rate + 0.05 : this.defaultTtl,
         position: sp.position, volume: vol, playbackRate: sp.playbackRate,
         refDistance: sp.refDistance, maxDistance: sp.maxDistance, distanceModel: sp.distanceModel
       });

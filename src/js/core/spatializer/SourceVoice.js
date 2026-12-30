@@ -139,6 +139,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
     this.source = null;          //no BufferSource to stop — release() pauses the element
     this.stream = mediaEl;
+    mediaEl._echoVoice = this;   //the element's current owner, see stop()
     this.active = true;
     this._spawnedAt = this.ctx.currentTime;
     this._confirmed = false;
@@ -452,9 +453,14 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     if(this._texture) this._stopTexture(this.ctx.currentTime);
     //A stream has no BufferSource to stop — pause the element and let go of it, or the radio
     //keeps playing (and keeps downloading) after its voice was reclaimed.
+    //Unless another voice has since taken the element over (the station re-spawned while this
+    //voice was still fading): then it is that voice's to pause.
     if(this.stream){
-      try { this.stream.pause(); } catch(e){}
-      try { if(this.stream._echoNode) this.stream._echoNode.disconnect(); } catch(e){}
+      if(this.stream._echoVoice === this || !this.stream._echoVoice){
+        try { this.stream.pause(); } catch(e){}
+        try { if(this.stream._echoNode) this.stream._echoNode.disconnect(); } catch(e){}
+        this.stream._echoVoice = null;
+      }
       this.stream = null;
     }
     this.active = false;

@@ -17,7 +17,7 @@
 คัดลอกไฟล์เหล่านี้ไปยังโปรเจกต์ของคุณ โดยให้โฟลเดอร์ทั้งสองอยู่ข้างกัน:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (ไฟล์บันทึกเสียงน้ำ ประมาณ 60 MB โหลดเฉพาะเมื่อได้ยิน)
 ```
 
@@ -25,7 +25,7 @@ assets/water/                     (ไฟล์บันทึกเสียง
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 หากคุณโฮสต์ไฟล์บันทึกเสียงไว้ที่อื่น ให้ตั้งค่านี้ก่อนที่ echo-engine จะโหลด:
@@ -53,6 +53,7 @@ assets/water/                     (ไฟล์บันทึกเสียง
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 เวอร์ชันอยู่ในไฟล์ `src/python/version.txt`: แก้ไขแล้วรันใหม่เพื่อปล่อยเวอร์ชัน
-สคริปต์นี้เขียนลง `dist/`: `echo-engine.v0.1.0.js` และ `.min.js` (เวอร์ชันเก่าจะถูกลบ), สำเนาชื่อคงที่ `echo-engine.master.js` และ `.master.min.js`, และ `echo-processor` กับ `physics-worker` (ทั้งแบบอ่านได้และ `.min.js`) การ build ยึดตามตำแหน่งของสคริปต์ จึงรันจากที่ใดก็ได้ หากไม่มี terser ไฟล์ที่อ่านได้ยังคง build ตามปกติ และขั้นตอนย่อขนาดจะถูกข้ามพร้อมคำเตือน
+สคริปต์นี้เขียนลง `dist/`: `echo-engine.v0.1.1.js` และ `.min.js` (เวอร์ชันเก่าจะถูกลบ), สำเนาชื่อคงที่ `echo-engine.master.js` และ `.master.min.js`, และ `echo-processor` กับ `physics-worker` (ทั้งแบบอ่านได้และ `.min.js`) การ build ยึดตามตำแหน่งของสคริปต์ จึงรันจากที่ใดก็ได้ หากไม่มี terser ไฟล์ที่อ่านได้ยังคง build ตามปกติ และขั้นตอนย่อขนาดจะถูกข้ามพร้อมคำเตือน
 
 ```
 src/js/core/      เอนจินที่ไม่ผูกกับเฟรมเวิร์ก (ไม่มี Three.js / A-Frame)

@@ -112,8 +112,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     //the Engine was handed because that is expressed in the listener's own frame.
     this.listenerFwd = fwd;
     this.listenerUp = up;
-    this.engine.setListener({ x: 0, y: 0, z: 0 },
-      { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z });
+    this.listenerOrient = { fx: fwd.x, fy: fwd.y, fz: fwd.z, ux: up.x, uy: up.y, uz: up.z };
+    this.engine.setListener({ x: 0, y: 0, z: 0 }, this.listenerOrient);
   };
 
   //Start (or restart) the audio for one entry on slot `id`. Returns false only when the clip
@@ -146,8 +146,32 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     return true;
   };
 
+  //The author changed a live entry (volume, distances …): rebuild its emitter from it and leave the
+  //voice playing. Position needs no call, update() re-reads it every frame.
+  SceneAdapter.prototype.refresh = function(entry){
+    var L = this.live[entry.id];
+    if(!L) return;                       //not live yet: it will be built from the entry as it is
+    var em = this.buildEmitter(entry);
+    em.id = L.id;
+    L.emitter = em; L.entry = entry;
+  };
+
+  //_startVoice, if the source is loud enough to have a voice (Engine.admits). Refused, it stays live
+  //and silent, its slot still resolved, and is asked about again each frame. Its gain is the slot's:
+  //last frame's, or for a new entry the one sync() has just resolved. False only while loading.
+  SceneAdapter.prototype._startIfHeard = function(id, entry){
+    var E = this.engine, T = Echo.core.thread, b = id * T.FIELDS_PER_SOURCE;
+    var gain = this.floats[b + T.FIELD.gain], dry = !!(this.floats[b + T.FIELD.flags] & T.FLAG_DRY);
+    if(E.admits && !E.admits(gain, dry, entry.textureDesc)) return true;
+    if(!this._startVoice(id, entry)) return false;
+    //Ranked at its real level at once; at 0 the next newcomer in this same pass would evict it.
+    var v = E.pool && E.pool.get && E.pool.get(id);
+    if(v){ v._lastGain = gain; v._dry = dry; }
+    return true;
+  };
+
   //--- spawn/free diff against the active set --------------------------------
-  SceneAdapter.prototype.sync = function(activeEntries){
+  SceneAdapter.prototype.sync = function(activeEntries, env){
     var nowSet = Object.create(null), i;
     for(i = 0; i < activeEntries.length; i++){
       var entry = activeEntries[i], key = entry.id;
@@ -163,7 +187,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         //whether it still had a voice. Same for a source that simply ended, or was stolen.
         var hasV = this.engine.hasVoice ? this.engine.hasVoice(L.id) : (this.engine.pool && this.engine.pool.get && this.engine.pool.get(L.id));
         if(this.engine.pool && !hasV){
-          this._startVoice(L.id, L.entry || entry);
+          this._startIfHeard(L.id, L.entry || entry);
         }
         continue;
       }
@@ -171,7 +195,11 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(id == null) continue;                 //voice budget exhausted
       var em = this.buildEmitter(entry); em.id = id;
       if(this._los) Echo.core.los.forget(this._los, id);   //a new voice on this slot: no inherited occlusion
-      if(!this._startVoice(id, entry)){ this.freeIds.push(id); continue; } //asset still loading
+      em.toSlot(this.floats, id * Echo.core.thread.FIELDS_PER_SOURCE,
+                { position: this.listenerPos, orient: this.listenerOrient }, env);
+      if(!this._startIfHeard(id, entry)){
+        this.floats[id * Echo.core.thread.FIELDS_PER_SOURCE + Echo.core.thread.FIELD.flags] = 0;
+        this.freeIds.push(id); continue; } //asset still loading
       this.live[key] = { id: id, emitter: em, entry: entry };
     }
     //Free emitters that left the active set.
@@ -193,6 +221,8 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   //editor (it drives ThreadedEngine, never this adapter).
   SceneAdapter.prototype.tickEcotope = function(dt, env, assetResolver){
     if(!this.ecotope) return;
+    //Same ground the line of sight reads, so a spawn is never buried in it.
+    if(!this.ecotope.heightAt && this.heightAt) this.ecotope.heightAt = this.heightAt;
     var self = this, EM = Echo.core.emitters;
     if(!this._ecoHost){
       this._ecoHost = new Echo.runtime.EcotopeHost({
@@ -362,10 +392,10 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
 
     //env doubles as the condition context: emitters whose authored condition doesn't match
     //the current time/weather/biome never enter the active set (and so fade out, not click).
-    var active = this.streamer ? this.streamer.update(this.listenerPos, env) : [];
+    var active = this.streamer ? this.streamer.update(this.listenerPos, env, this.extraEmitters) : [];
     if(opts.emitters) active = active.concat(opts.emitters);
     if(this.extraEmitters.length) active = active.concat(this.extraEmitters);
-    this.sync(active);
+    this.sync(active, env);
 
     if(this.ecotope) this.tickEcotope(dt, env, opts.ecotopeAsset);
     this.tickPlaylists(dt, env);
@@ -393,7 +423,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
     }
 
     //Resolve every live emitter + one-shot into its slot; age out finished one-shots.
-    var num = 0, T = Echo.core.thread, fps = T.FIELDS_PER_SOURCE, listener = { position: this.listenerPos };
+    var num = 0, T = Echo.core.thread, fps = T.FIELDS_PER_SOURCE, listener = { position: this.listenerPos, orient: this.listenerOrient };
     for(var k in this.live){
       var L = this.live[k];
       //Refresh position from the (possibly moving) entry each frame — static manifest

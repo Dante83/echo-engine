@@ -17,7 +17,7 @@ Es funktioniert allein mit manuell platzierten Emittern oder zusammen mit [a-far
 Kopiere diese in dein Projekt und halte die beiden Ordner nebeneinander:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (die Wasseraufnahmen, etwa 60 MB, werden nur bei Bedarf geladen)
 ```
 
@@ -25,7 +25,7 @@ Füge dann das Skript nach A-Frame hinzu:
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Wenn du die Aufnahmen woanders hostest, setze dies, bevor echo-engine geladen wird:
@@ -53,6 +53,7 @@ Ein minimales Manifest:
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 Die Version steht in `src/python/version.txt`: Bearbeite sie und führe den Build erneut aus, um zu veröffentlichen.
-Dies schreibt nach `dist/`: `echo-engine.v0.1.0.js` und `.min.js` (ältere Versionen werden entfernt), stabile Kopien `echo-engine.master.js` und `.master.min.js`, sowie `echo-processor` und `physics-worker` (lesbar und `.min.js`). Der Build ist pfadverankert, läuft also von überall aus. Ohne terser werden die lesbaren Dateien trotzdem gebaut, und der Minifizierungsschritt wird mit einer Warnung übersprungen.
+Dies schreibt nach `dist/`: `echo-engine.v0.1.1.js` und `.min.js` (ältere Versionen werden entfernt), stabile Kopien `echo-engine.master.js` und `.master.min.js`, sowie `echo-processor` und `physics-worker` (lesbar und `.min.js`). Der Build ist pfadverankert, läuft also von überall aus. Ohne terser werden die lesbaren Dateien trotzdem gebaut, und der Minifizierungsschritt wird mit einer Warnung übersprungen.
 
 ```
 src/js/core/      framework-unabhängige Engine (ohne Three.js / A-Frame)

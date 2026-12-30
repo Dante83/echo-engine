@@ -17,8 +17,8 @@
 //                          each one HRTF panner on the main thread (fixed cost, any voice count)
 //                 DIRECT   the loudest few each get an output of their own and a real HRTF
 //                          panner that follows them; a voice crossfades between bus and direct
-//                 HEAD     head-locked voices (at the listener): centred, like an HRTF panner
-//                          at the origin
+//                 HEAD     voices at the listener (the wind on each ear): straight to a stereo
+//                          bus, panned left/right; a voice that moves off crossfades to the above
 //Tables are generated HERE with RecipeVoice's own algorithms (same statistics, not the same
 //samples): shipping 11 modulators and 4 carriers across the thread boundary would be ~17 MB.
 //
@@ -40,6 +40,7 @@ Echo.core.worklet.recipeBankModule = function(G){
   var MOD_SR = 8000, MOD_SEC = 32, MOD_BASE_HZ = 8;
   var TAU_LAYER = 0.08, TAU_RATE = 0.25, TAU_SLOT = 0.02;
   var HEADER = 10, PER_LAYER = 8;   //per layer: amp, fc, q, modAmp, modRate, cents, wobRate, mix (BLEND)
+  var HEAD = -2;                    //in the packet's `direct` field
   var COLOURS = { white: 0, pink: 1, brown: 2, blue: 3 };
   var TYPES = { lowpass: 0, highpass: 1, bandpass: 2, none: 3 };
 
@@ -50,7 +51,8 @@ Echo.core.worklet.recipeBankModule = function(G){
 
   //--- tables: RecipeVoice's fillCarrier / bandNoise / fillModulator, verbatim in effect ---
   function makeCarrier(colour, sr){
-    var n = Math.floor(sr * CARRIER_SEC), d = new Float32Array(n), i, w;
+    var N = Math.floor(sr * CARRIER_SEC), x = Math.min(N >> 2, Math.floor(0.02 * sr));
+    var n = N + x, d = new Float32Array(n), i, w;
     if(colour === 1){
       var b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
       for(i = 0; i < n; i++){
@@ -69,17 +71,19 @@ Echo.core.worklet.recipeBankModule = function(G){
     } else {
       for(i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
     }
+    //THE WRAP: `x` extra samples blended into the START, so d[0] is what followed d[N−1] and the
+    //loop runs on through it (RecipeVoice.fillCarrier has the reasoning). Equal power.
+    for(i = 0; i < x; i++){ var th = i / x * Math.PI / 2; d[i] = d[N + i] * Math.cos(th) + d[i] * Math.sin(th); }
+    d = d.slice(0, N); n = N;
     var m = 0; for(i = 0; i < n; i++) m += d[i]; m /= n;
     var s = 0; for(i = 0; i < n; i++){ d[i] -= m; s += d[i] * d[i]; }
     var k = CARRIER_RMS / (Math.sqrt(s / n) || 1);
     for(i = 0; i < n; i++) d[i] *= k;
-    var x = Math.min(n >> 2, Math.floor(0.02 * (n / CARRIER_SEC)));
-    for(i = 0; i < x; i++){ var a = i / x; d[n - x + i] = d[n - x + i] * (1 - a) + d[i] * a; }
     return d;
   }
 
   function makeModulator(q){
-    var sharp = q / 10, n = MOD_SR * MOD_SEC, z = new Float32Array(n), d = new Float32Array(n), i;
+    var sharp = q / 10, N = MOD_SR * MOD_SEC, x = Math.floor(0.25 * MOD_SR), n = N + x, z = new Float32Array(n), d = new Float32Array(n), i;
     var a = Math.exp(-2 * Math.PI * MOD_BASE_HZ / MOD_SR), h = Math.exp(-2 * Math.PI * (MOD_BASE_HZ / 10) / MOD_SR);
     var l1 = 0, l2 = 0, hp = 0, prev = 0;
     for(i = 0; i < n; i++){
@@ -98,8 +102,9 @@ Echo.core.worklet.recipeBankModule = function(G){
       mm /= n;
       for(i = 0; i < n; i++) d[i] = d[i] / mm - 1;
     }
-    var x = Math.floor(0.25 * MOD_SR);
-    for(i = 0; i < x; i++){ var b = i / x; d[n - x + i] = d[n - x + i] * (1 - b) + d[i] * b; }
+    //The wrap again; linear, because a weighted average is what keeps m ≥ −1.
+    for(i = 0; i < x; i++){ var b = i / x; d[i] = d[N + i] * (1 - b) + d[i] * b; }
+    d = d.slice(0, N); n = N;
     var s1 = 0;
     for(i = 0; i < n; i++) s1 += 1 + d[i];
     s1 /= n;
@@ -244,18 +249,20 @@ Echo.core.worklet.recipeBankModule = function(G){
   //THE INPUT. 'add' / 'layers' / 'del' change what exists; 'p' is the per-pump parameter
   //packet: [count, then per voice: id, gain, lpf, hpf, send, panA, wA, wB, direct, nLayers,
   //then per layer: amp, fc, q, modAmp, modRate, cents, wobRate].
+  //`direct` is an output ≥ 0, −1 for the buses, or HEAD (−2): the voice is at the listener, and
+  //wA / wB are its LEFT and RIGHT gains instead of a bus pair.
   Bank.prototype.message = function(m){
     var V, i;
     if(m.t === 'add'){
       V = this.voices.get(m.id);
       if(!V){
-        V = { id: m.id, head: !!m.head, layers: [], gain: 0, tGain: 0, lpf: 22050, tLpf: 22050, hpf: 10, tHpf: 10,
+        V = { id: m.id, head: 0, tHead: 0, hL: 0, hR: 0, tHL: 0, tHR: 0, layers: [], gain: 0, tGain: 0, lpf: 22050, tLpf: 22050, hpf: 10, tHpf: 10,
               send: 0, tSend: 0, panA: 0, wA: 1, wB: 0, tWA: 1, tWB: 0, direct: -1, mix: 0, tMix: 0,
               lp: newBiq(), hp: newBiq(), clp: -1, chp: -1, dying: false, fresh: true, fade: 0, fadeLeft: 0,
               w: new Float32Array(this.buses), tw: new Float32Array(this.buses), pan: new Float32Array(this.scratch.length) };
         this.voices.set(m.id, V);
       }
-      V.dying = false; V.head = !!m.head;
+      V.dying = false;
       //A voice promoted out of VIRTUAL fades in over `fade` s rather than the slot's 20 ms:
       //it was already there, only quieter than 256 others, and must not pop in.
       if(m.fade > 0){ V.fade = m.fade; V.fadeLeft = m.fade; }
@@ -327,16 +334,22 @@ Echo.core.worklet.recipeBankModule = function(G){
         //nearest bus changed was only continuous for a slow drift: a source crossing a bus
         //boundary within one pump cut one bus off and started another — a click for anything
         //moving past you (measured: 60× the steady sample step for a source circling in 2 s).
-        var pa = b[o + 5] | 0, NB = this.buses;
-        V.tw.fill(0);
-        V.tw[pa % NB] = b[o + 6]; V.tw[(pa + 1) % NB] += b[o + 7];
+        var pa = b[o + 5] | 0, NB = this.buses, d = b[o + 8] | 0;
+        if(d === HEAD){
+          V.tHead = 1; V.tHL = b[o + 6]; V.tHR = b[o + 7];
+          if(V.head === 0){ V.hL = V.tHL; V.hR = V.tHR; }        //silent there until now: no glide from a stale pan
+        } else {
+          V.tHead = 0;
+          V.tw.fill(0);
+          V.tw[pa % NB] = b[o + 6]; V.tw[(pa + 1) % NB] += b[o + 7];
+          if(V.head === 1) V.w.set(V.tw);                        //likewise for the buses
+        }
         V.panA = pa;
         //DIRECT OUTPUT. ⚠ Never move a voice to a different direct channel while it is still
         //sounding on its old one: that is a hard cut on one channel and a step on another — a
         //CLICK, and at a 30 Hz pump flip-flopping between near-ties it was chattering static
         //beside the river (Dante, round 5; measured 124× the steady sample step). So: fade off
         //the old channel (back onto the buses) first; only once it is clear take the new one.
-        var d = b[o + 8] | 0;
         if(d >= 0){
           if(V.fresh){ V.direct = d; V.mix = 1; V.tMix = 1; }
           else if(d === V.direct){ V.tMix = 1; }
@@ -344,7 +357,7 @@ Echo.core.worklet.recipeBankModule = function(G){
           else V.tMix = 0;                                       //still on the old one: leave it first
         }
         else V.tMix = 0;
-        if(V.fresh){ V.lpf = V.tLpf; V.hpf = V.tHpf; V.send = V.tSend; V.mix = V.tMix; V.w.set(V.tw); V.fresh = false; }
+        if(V.fresh){ V.lpf = V.tLpf; V.hpf = V.tHpf; V.send = V.tSend; V.mix = V.tMix; V.w.set(V.tw); V.head = V.tHead; V.hL = V.tHL; V.hR = V.tHR; V.fresh = false; }
         var p = o + HEADER;
         for(var l = 0; l < nl && l < V.layers.length; l++, p += PER_LAYER){
           var L = V.layers[l];
@@ -452,6 +465,12 @@ Echo.core.worklet.recipeBankModule = function(G){
       //Faded off a direct output: let go of it (the main thread hands it to someone else).
       if(V.tMix === 0 && V.mix < 1e-4 && mx0 < 1e-4){ V.mix = 0; V.direct = -1; }
       var dg = (V.gain - g0) / n, gg = g0, dmx = (V.mix - mx0) / n, mx = mx0;
+      //HEAD share: 1 = all on the stereo head bus, 0 = all on the buses/direct, smoothed between.
+      var h0 = V.head, L0 = V.hL, R0 = V.hR;
+      V.head += (V.tHead - V.head) * kS; if(Math.abs(V.tHead - V.head) < 1e-4) V.head = V.tHead;
+      V.hL += (V.tHL - V.hL) * kS; V.hR += (V.tHR - V.hR) * kS;
+      var onHead = h0 > 0 || V.head > 0, allHead = h0 === 1 && V.head === 1;
+      var hh = h0, dh = (V.head - h0) / n, gL = L0, dL = (V.hL - L0) / n, gR = R0, dR = (V.hR - R0) / n;
       var rev = outs.rev, send = V.send;
       var dir = V.direct >= 0 && outs.direct ? outs.direct[V.direct] : null;
       var hL = outs.head ? outs.head[0] : null, hR = outs.head ? outs.head[1] : null;
@@ -465,12 +484,17 @@ Echo.core.worklet.recipeBankModule = function(G){
         gg += dg;
         s *= gg;
         if(rev) rev[j] += s * send;
-        if(V.head){ if(hL){ hL[j] += s * 0.70710678; hR[j] += s * 0.70710678; } pan[j] = 0; continue; }
         mx += dmx;
+        if(onHead){
+          hh += dh; gL += dL; gR += dR;
+          if(hL){ hL[j] += s * hh * gL; hR[j] += s * hh * gR; }
+          if(allHead) continue;
+          s *= 1 - hh;
+        }
         if(dir){ dir[j] += s * mx; pan[j] = s * (1 - mx); }
         else pan[j] = s;
       }
-      if(V.head) return;
+      if(allHead) return;
       //Into the buses: each weight ramps linearly across the block toward its smoothed target.
       var W = V.w, TW = V.tw;
       for(var c = 0; c < NB; c++){
@@ -691,6 +715,7 @@ Echo.core.worklet.recipeBankModule = function(G){
 
   Bank.HEADER = HEADER;
   Bank.PER_LAYER = PER_LAYER;
+  Bank.HEAD = HEAD;
 
   //--- the processor (only inside an AudioWorkletGlobalScope) ------------------------------
   //Outputs: 0 = buses (N ch), 1 = reverb (1 ch), 2 = head (2 ch), 3 = direct (K ch, if any).

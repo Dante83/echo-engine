@@ -17,7 +17,7 @@ A-Frame ও Three.js ওয়ার্ল্ডের জন্য একটি
 এগুলো আপনার প্রজেক্টে কপি করুন, দুটি ফোল্ডার পাশাপাশি রেখে:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (পানির রেকর্ডিংগুলো, প্রায় 60 MB, শুধু শোনার সময় ফেচ হয়)
 ```
 
@@ -25,7 +25,7 @@ assets/water/                     (পানির রেকর্ডিংগ�
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 রেকর্ডিংগুলো যদি অন্য কোথাও হোস্ট করেন, echo-engine লোড হওয়ার আগে এটি সেট করুন:
@@ -53,6 +53,7 @@ assets/water/                     (পানির রেকর্ডিংগ�
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 ভার্সন থাকে `src/python/version.txt`-এ: রিলিজ করতে এটি এডিট করে আবার চালান।
-এটি `dist/`-এ লেখে: `echo-engine.v0.1.0.js` ও `.min.js` (পুরোনো ভার্সনগুলো মুছে যায়), স্থির নামের `echo-engine.master.js` ও `.master.min.js` কপি, এবং `echo-processor` ও `physics-worker` (পড়ার উপযোগী ও `.min.js`)। বিল্ড পাথ-অ্যাঙ্কর করা, তাই যেকোনো জায়গা থেকে চলে। terser না থাকলেও পড়ার উপযোগী ফাইলগুলো বিল্ড হয়, আর মিনিফাই ধাপ একটি সতর্কবার্তাসহ বাদ যায়।
+এটি `dist/`-এ লেখে: `echo-engine.v0.1.1.js` ও `.min.js` (পুরোনো ভার্সনগুলো মুছে যায়), স্থির নামের `echo-engine.master.js` ও `.master.min.js` কপি, এবং `echo-processor` ও `physics-worker` (পড়ার উপযোগী ও `.min.js`)। বিল্ড পাথ-অ্যাঙ্কর করা, তাই যেকোনো জায়গা থেকে চলে। terser না থাকলেও পড়ার উপযোগী ফাইলগুলো বিল্ড হয়, আর মিনিফাই ধাপ একটি সতর্কবার্তাসহ বাদ যায়।
 
 ```
 src/js/core/      ফ্রেমওয়ার্ক-নিরপেক্ষ ইঞ্জিন (Three.js / A-Frame ছাড়া)

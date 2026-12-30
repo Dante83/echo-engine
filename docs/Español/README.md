@@ -17,7 +17,7 @@ Funciona por sí solo con emisores colocados a mano, o junto con [a-faraway-land
 Copia estos archivos en tu proyecto, manteniendo las dos carpetas una al lado de la otra:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (las grabaciones de agua, unos 60 MB, se descargan solo cuando se escuchan)
 ```
 
@@ -25,7 +25,7 @@ Luego añade el script después de A-Frame:
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Si alojas las grabaciones en otro lugar, define esto antes de que se cargue echo-engine:
@@ -53,6 +53,7 @@ Un manifiesto mínimo:
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 La versión está en `src/python/version.txt`: edítala y vuelve a ejecutar para publicar una versión.
-Esto escribe en `dist/`: `echo-engine.v0.1.0.js` y `.min.js` (las versiones anteriores se eliminan), copias de nombre estable `echo-engine.master.js` y `.master.min.js`, y `echo-processor` y `physics-worker` (legibles y `.min.js`). La compilación usa rutas ancladas, así que se ejecuta desde cualquier lugar. Sin terser, los archivos legibles se compilan igualmente y el paso de minificación se omite con una advertencia.
+Esto escribe en `dist/`: `echo-engine.v0.1.1.js` y `.min.js` (las versiones anteriores se eliminan), copias de nombre estable `echo-engine.master.js` y `.master.min.js`, y `echo-processor` y `physics-worker` (legibles y `.min.js`). La compilación usa rutas ancladas, así que se ejecuta desde cualquier lugar. Sin terser, los archivos legibles se compilan igualmente y el paso de minificación se omite con una advertencia.
 
 ```
 src/js/core/      motor independiente del framework (sin Three.js / A-Frame)

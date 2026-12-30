@@ -39,26 +39,77 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.preDelay = opts.preDelay == null ? 0.012 : opts.preDelay; //seconds
     this.echoDensity = opts.echoDensity == null ? 1 : opts.echoDensity; //1 = dense wash
 
-    this.convolver = null;
+    this.convolver = null;                   //the current one (see setImpulse)
     this.fallback = null;
+    this._out = null;                        //the current convolver's fade gain
+    this._fadeUntil = 0;                     //ctx time the running crossfade ends
+    this._old = null;                        //what it is fading out
+    this._later = null;                      //a change asked for while it runs
 
     if(typeof ctx.createConvolver === 'function' && opts.parametric !== true){
-      this.convolver = ctx.createConvolver();
-      this.convolver.normalize = true;
       this.setImpulse(this.generateImpulse(
         { low: this.rt60Low, mid: this.rt60Mid, high: this.rt60High }, this.preDelay, this.echoDensity));
-      this.input.connect(this.convolver);
-      this.convolver.connect(this.wet);
     } else {
       this._buildParametricFallback();
     }
     this.wet.connect(this.output);
   }
 
+  //Changing rooms: how long the old room's reverb takes to hand over to the new one's.
+  var XFADE_SEC = 0.5;
+  var _curves = null;
+  function curves(){
+    if(_curves) return _curves;
+    var n = 65, up = new Float32Array(n), down = new Float32Array(n);
+    for(var i = 0; i < n; i++){ up[i] = Math.sin(i / (n - 1) * Math.PI / 2); down[i] = Math.cos(i / (n - 1) * Math.PI / 2); }
+    return (_curves = { up: up, down: down });
+  }
+
   //Frozen contract: drop in any IR (e.g. a baked probe IR) at runtime.
+  //
+  //A NEW convolver each time, crossfaded with the old (equal power: two noise IRs are
+  //uncorrelated). Swapping the buffer of a sounding convolver cuts its tail dead. One fade at a
+  //time; a change asked for meanwhile waits for it, and only the latest is kept.
   ReverbBus.prototype.setImpulse = function(buffer){
-    if(this.convolver) this.convolver.buffer = buffer;
+    if(this.fallback) return this;
+    var self = this, ctx = this.ctx, t = ctx.currentTime;
+    if(this._fading()){ this._later = function(){ self.setImpulse(buffer); }; return this; }
+    this._dropOld();
+    var conv = ctx.createConvolver(), out = ctx.createGain();
+    conv.normalize = true;
+    conv.buffer = buffer;
+    this.input.connect(conv); conv.connect(out); out.connect(this.wet);
+    if(this.convolver){
+      this._old = { conv: this.convolver, out: this._out };
+      if(t > 0){                                 //at time 0 nothing has sounded: just switch
+        out.gain.setValueCurveAtTime(curves().up, t, XFADE_SEC);
+        this._out.gain.setValueCurveAtTime(curves().down, t, XFADE_SEC);
+        this._fadeUntil = t + XFADE_SEC;
+        this._watch();
+      } else this._dropOld();
+    }
+    this.convolver = conv; this._out = out;
     return this;
+  };
+  ReverbBus.prototype._fading = function(){ return this.ctx.currentTime < this._fadeUntil; };
+  ReverbBus.prototype._dropOld = function(){
+    var o = this._old;
+    if(!o) return;
+    this._old = null;
+    try { this.input.disconnect(o.conv); } catch(e){}
+    try { o.conv.disconnect(); o.out.disconnect(); } catch(e){}
+  };
+  //Fade over (by the AUDIO clock, which a suspended context stops): unhook the old convolver, which
+  //otherwise keeps costing CPU, and make the change that was waiting.
+  ReverbBus.prototype._watch = function(){
+    var self = this;
+    setTimeout(function(){
+      if(self.ctx.state === 'closed') return;
+      if(self._fading()){ self._watch(); return; }
+      self._dropOld();
+      var f = self._later; self._later = null;
+      if(f) f();
+    }, Math.max(20, (this._fadeUntil - this.ctx.currentTime) * 1000 + 20));
   };
 
   //Retune the room from baked probe params at the listener (see bake/probe-field).
@@ -81,7 +132,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
                          Math.abs(M - this.rt60Mid) / this.rt60Mid,
                          Math.abs(H - this.rt60High) / this.rt60High);
       var dPre = Math.abs(preDelay - this.preDelay), dDen = Math.abs(d - this.echoDensity);
-      if(rel < 0.08 && dPre < 0.005 && dDen < 0.1) return this;
+      if(rel < 0.08 && dPre < 0.005 && dDen < 0.1){ this._later = null; return this; }
+      //Mid-crossfade: hold the request, not a generated IR (a walk asks four times a second).
+      if(this._fading()){
+        var self = this, want = { low: L, mid: M, high: H };
+        this._later = function(){ self.setRoom(want, preDelay, d); };
+        return this;
+      }
       this.rt60Low = L; this.rt60Mid = M; this.rt60High = H; this.rt60 = M;
       this.preDelay = preDelay; this.echoDensity = d;
       this.setImpulse(this.generateImpulse({ low: L, mid: M, high: H }, preDelay, d));

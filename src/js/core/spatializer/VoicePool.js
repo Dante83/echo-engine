@@ -14,6 +14,10 @@ Echo.core.spatializer = Echo.core.spatializer || {};
 
 (function(S){
 
+  //Chains beyond `capacity`, so a stolen voice can finish its fade while the source that replaced
+  //it plays. `capacity` is still how many sources sound at once.
+  var SPARES = 8;
+
   function VoicePool(ctx, buses, opts){
     opts = opts || {};
     this.ctx = ctx;
@@ -25,34 +29,36 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.byId = Object.create(null); //sourceId → voice
     this._seq = 0;                   //monotonic allocation stamp for tie-breaking
     var voiceOpts = { smoothing: opts.smoothing };
-    for(var i = 0; i < this.capacity; i++){
+    for(var i = 0; i < this.capacity + SPARES; i++){
       var v = new S.SourceVoice(ctx, buses, voiceOpts);
       v._allocStamp = -1;
       this.voices.push(v);
     }
   }
 
-  //Bind a free/stolen voice to sourceId and return it. Returns null only if capacity 0.
+  //Bind a voice to sourceId and return it, evicting the quietest if `capacity` are in use.
+  //
+  //A voice taken from something still SOUNDING is never the one handed out: it is freed like any
+  //other, and fades on its own chain while the new source starts on a spare. Re-pointing the same
+  //chain pinned its gain to 0 mid-waveform, which is a click.
   VoicePool.prototype.allocate = function(sourceId){
-    if(this.byId[sourceId]) return this.byId[sourceId]; //already live → reuse
-
-    //Two passes over the free voices: prefer one whose release fade has finished, so a
-    //still-audible tail isn't cut short by being recycled. Only if every free voice is
-    //mid-fade do we take one anyway (play() cancels its ramp — see SourceVoice.play).
-    var free = null, fading = null, now = this.ctx.currentTime;
+    var have = this.byId[sourceId];
+    if(have && !have.active) return have;               //finished: reuse as it is
+    if(have) this.free(sourceId);                       //restarted while still sounding
+    else if(this.activeCount() >= this.capacity){
+      var victim = this._steal();
+      if(victim) this.free(victim.sourceId);
+    }
+    //Prefer a voice whose release fade is over; failing that the one nearest its end (only when
+    //more than SPARES voices are fading at once — play() then cancels its ramp).
+    var v = null, now = this.ctx.currentTime;
     for(var i = 0; i < this.voices.length; i++){
       var c = this.voices[i];
-      if(c.active || c.sourceId !== -1) continue;
-      if(c._releaseUntil <= now){ free = c; break; }
-      if(!fading) fading = c;
+      if(c.sourceId !== -1) continue;
+      if(c._releaseUntil <= now){ v = c; break; }
+      if(!v || c._releaseUntil < v._releaseUntil) v = c;
     }
-    var v = free || fading || this._steal();
     if(!v) return null;
-
-    if(v.sourceId !== -1) delete this.byId[v.sourceId]; //unbind a stolen voice
-    //Only fade what is actually sounding: a voice we stole mid-note earns the ramp, an
-    //already-finished one just gets reset (and play() re-pins its gain either way).
-    v.release(v.active ? this.releaseSec : 0);
     v.sourceId = sourceId;
     v._allocStamp = ++this._seq;
     this.byId[sourceId] = v;
@@ -70,6 +76,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     var victim = null;
     for(var i = 0; i < this.voices.length; i++){
       var v = this.voices[i];
+      if(v.sourceId === -1) continue;  //a spare, or one already fading out
       if(!victim) { victim = v; continue; }
       if(!v.active !== !victim.active){
         if(!v.active) victim = v;      //an ended one-shot beats anything still sounding
@@ -87,6 +94,19 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return victim;
   };
 
+  //Is a source at this gain worth a voice now? Yes while there is room; once full, only if it is
+  //clearly louder (+6 dB, the recipe bank's margin) than the one it would evict. Whoever retries
+  //every frame must ask this first: allocate() always evicts, so two sources over the budget
+  //otherwise take one voice from each other for ever, restarting each time.
+  var STEAL_MARGIN = 2;
+  VoicePool.prototype.admits = function(gain, dry){
+    if(this.activeCount() < this.capacity) return true;
+    var v = this._steal();
+    if(!v || !v.active) return !!v;
+    if(!v._dry !== !dry) return !!dry;     //a bed outranks a world source, never the reverse
+    return gain > v._lastGain * STEAL_MARGIN;
+  };
+
   VoicePool.prototype.get = function(sourceId){ return this.byId[sourceId] || null; };
 
   //`fadeSec` overrides the pool's default release for this one voice. A music crossfade needs
@@ -95,7 +115,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   VoicePool.prototype.free = function(sourceId, fadeSec){
     var v = this.byId[sourceId];
     if(!v) return;
-    v.release(fadeSec != null ? fadeSec : this.releaseSec);
+    //Only what is sounding earns a fade; a finished voice is just reset, and free at once.
+    v.release(v.active ? (fadeSec != null ? fadeSec : this.releaseSec) : 0);
     v._allocStamp = -1;
     //⚠ sourceId MUST go back to -1. allocate()'s free-scan skips anything with
     //`sourceId !== -1`, so leaving it set marked a freed voice busy forever: after the first

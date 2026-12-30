@@ -25,7 +25,7 @@ drives the wind and water. It needs no server.
 Copy these into your project, keeping the two folders side by side:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (the water recordings, about 60 MB, fetched only as heard)
 ```
 
@@ -33,7 +33,7 @@ Then add the script after A-Frame:
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 If you host the recordings somewhere else, set this before echo-engine loads:
@@ -65,6 +65,7 @@ A minimal manifest:
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -82,7 +83,8 @@ Put this on the `<a-scene>`.
 | **Tag**            | **Description**                                                                 | **Default Value**  |
 |--------------------|---------------------------------------------------------------------------------|--------------------|
 | `src`              | URL of the `soundscape.json` manifest                                           | `''`               |
-| `streamRadius`     | Distance (meters) within which assets are fetched                               | `64`               |
+| `streamRadius`     | Least distance (meters) a sound streams at; ones that carry further go further  | `64`               |
+| `maxAssets`        | Decoded clips kept in memory; what is in range is always kept                   | `32`               |
 | `maxSources`       | Live emitters tracked, sounding or virtual. Cheap.                              | `512`              |
 | `maxVoices`        | Node-graph voices (buffers, streams, textures)                                  | `32`               |
 | `bankVoices`       | Procedural recipe voices rendered in the recipe bank; the loudest sound         | `256`              |
@@ -137,7 +139,7 @@ python3 src/python/make-combined.py
 ```
 
 The version lives in `src/python/version.txt`: edit it and rerun to release.
-This writes to `dist/`: `echo-engine.v0.1.0.js` and `.min.js` (older versions are removed), stable-name
+This writes to `dist/`: `echo-engine.v0.1.1.js` and `.min.js` (older versions are removed), stable-name
 `echo-engine.master.js` and `.master.min.js` copies, and `echo-processor` and `physics-worker`
 (readable and `.min.js`). The build is path-anchored, so it runs from anywhere. Without terser,
 the readable files still build and the minify step is skipped with a warning.

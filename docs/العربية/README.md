@@ -17,7 +17,7 @@
 انسخ هذه الملفات إلى مشروعك، مع إبقاء المجلدين جنبًا إلى جنب:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (تسجيلات المياه، حوالي 60 ميغابايت، تُحمَّل فقط عند السماع)
 ```
 
@@ -25,7 +25,7 @@ assets/water/                     (تسجيلات المياه، حوالي 60 �
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 إذا استضفت التسجيلات في مكان آخر، فاضبط هذا قبل تحميل echo-engine:
@@ -53,6 +53,7 @@ assets/water/                     (تسجيلات المياه، حوالي 60 �
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 الإصدار موجود في `src/python/version.txt`: عدّله ثم أعد التشغيل للإصدار.
-يكتب هذا إلى `dist/`: `echo-engine.v0.1.0.js` و`.min.js` (تُحذف الإصدارات الأقدم)، ونسخ `echo-engine.master.js` و`.master.min.js` ذات الاسم الثابت، و`echo-processor` و`physics-worker` (قابلة للقراءة و`.min.js`). البناء مرتبط بالمسار، لذا يعمل من أي مكان. وبدون terser تُبنى الملفات القابلة للقراءة، ويُتخطى خطوة التصغير مع تحذير.
+يكتب هذا إلى `dist/`: `echo-engine.v0.1.1.js` و`.min.js` (تُحذف الإصدارات الأقدم)، ونسخ `echo-engine.master.js` و`.master.min.js` ذات الاسم الثابت، و`echo-processor` و`physics-worker` (قابلة للقراءة و`.min.js`). البناء مرتبط بالمسار، لذا يعمل من أي مكان. وبدون terser تُبنى الملفات القابلة للقراءة، ويُتخطى خطوة التصغير مع تحذير.
 
 ```
 src/js/core/      المحرك المستقل عن الإطار (بلا Three.js / A-Frame)

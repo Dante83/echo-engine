@@ -17,7 +17,7 @@
 次の2つを、並べて置いたままプロジェクトにコピーしてください:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (水の録音、約60 MB、聞こえたときにだけ取得)
 ```
 
@@ -25,7 +25,7 @@ assets/water/                     (水の録音、約60 MB、聞こえたとき�
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 録音を別の場所でホストする場合は、echo-engineが読み込まれる前に次を設定してください:
@@ -53,6 +53,7 @@ assets/water/                     (水の録音、約60 MB、聞こえたとき�
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 バージョンは`src/python/version.txt`にあります。編集して再実行するとリリースできます。
-出力先は`dist/`です: `echo-engine.v0.1.0.js`と`.min.js`（古いバージョンは削除されます）、固定名の`echo-engine.master.js`と`.master.min.js`のコピー、そして`echo-processor`と`physics-worker`（読みやすい版と`.min.js`）。ビルドはパスを基準に行われるため、どこから実行しても構いません。terserがなくても読みやすいファイルはビルドされ、圧縮ステップは警告付きでスキップされます。
+出力先は`dist/`です: `echo-engine.v0.1.1.js`と`.min.js`（古いバージョンは削除されます）、固定名の`echo-engine.master.js`と`.master.min.js`のコピー、そして`echo-processor`と`physics-worker`（読みやすい版と`.min.js`）。ビルドはパスを基準に行われるため、どこから実行しても構いません。terserがなくても読みやすいファイルはビルドされ、圧縮ステップは警告付きでスキップされます。
 
 ```
 src/js/core/      フレームワーク非依存のエンジン（Three.js / A-Frameなし）

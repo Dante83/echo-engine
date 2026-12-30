@@ -17,7 +17,7 @@ A-Frame과 Three.js 월드를 위한 브라우저 기반 **공간 오디오 엔�
 다음 파일들을 프로젝트에 복사하세요. 두 폴더는 나란히 있어야 합니다:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (물소리 녹음, 약 60 MB, 들릴 때만 불러옴)
 ```
 
@@ -25,7 +25,7 @@ assets/water/                     (물소리 녹음, 약 60 MB, 들릴 때만 �
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 녹음 파일을 다른 곳에서 호스팅한다면, echo-engine이 로드되기 전에 이것을 설정하세요:
@@ -53,6 +53,7 @@ assets/water/                     (물소리 녹음, 약 60 MB, 들릴 때만 �
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 버전은 `src/python/version.txt`에 있습니다. 릴리스하려면 이것을 편집하고 다시 실행하세요.
-이 명령은 `dist/`에 씁니다: `echo-engine.v0.1.0.js`와 `.min.js`(이전 버전은 삭제됨), 고정 이름 `echo-engine.master.js`와 `.master.min.js` 복사본, 그리고 `echo-processor`와 `physics-worker`(읽기 쉬운 버전과 `.min.js`). 빌드는 경로가 고정되어 있어 어디서든 실행됩니다. terser가 없으면 읽기 쉬운 파일은 그대로 빌드되고, 압축 단계는 경고와 함께 건너뜁니다.
+이 명령은 `dist/`에 씁니다: `echo-engine.v0.1.1.js`와 `.min.js`(이전 버전은 삭제됨), 고정 이름 `echo-engine.master.js`와 `.master.min.js` 복사본, 그리고 `echo-processor`와 `physics-worker`(읽기 쉬운 버전과 `.min.js`). 빌드는 경로가 고정되어 있어 어디서든 실행됩니다. terser가 없으면 읽기 쉬운 파일은 그대로 빌드되고, 압축 단계는 경고와 함께 건너뜁니다.
 
 ```
 src/js/core/      프레임워크에 독립적인 엔진 (Three.js / A-Frame 없음)

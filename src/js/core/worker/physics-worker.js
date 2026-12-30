@@ -9,7 +9,8 @@
 //Protocol (main → worker):
 //   { cmd:'init', mode, sab?, ringSab?, maxSources, ringCapacity?, bundleUrl, intervalMs? }
 //   { cmd:'emitters', emitters:[descriptor…] }     replace the live emitter set
-//   { cmd:'listener', position:[x,y,z] }            move the listener (for translation)
+//   { cmd:'listener', position:[x,y,z], orient? }   move the listener; orient {fx..uz} turns
+//                                                   head-locked offsets
 //   { cmd:'env', env:{…} }                          medium/material context
 //   { cmd:'stop' }                                  stop ticking
 // worker → main (NON-SAB mode only): { cmd:'frame', floats:Float32Array, num }  (transferred)
@@ -30,7 +31,11 @@
     if(!resolver || !transport) return;
     if(transport.ring) {
       resolver.drainEvents(transport.ring, {
-        setListener: function(rec){ resolver.setListener([rec[1] / 1000, rec[2] / 1000, rec[3] / 1000]); }
+        setListener: function(rec){
+          var o = { fx: rec[4] / 1000, fy: rec[5] / 1000, fz: rec[6] / 1000, ux: rec[7] / 1000, uy: rec[8] / 1000, uz: rec[9] / 1000 };
+          resolver.setListener({ position: [rec[1] / 1000, rec[2] / 1000, rec[3] / 1000],
+                                 orient: (o.fx || o.fy || o.fz) ? o : null });
+        }
       });
     }
     resolver.resolve(transport.snapshot);  //endWrite() flushes: SAB publishes, local sinks
@@ -69,7 +74,7 @@
         break;
 
       case 'emitters': if(resolver) resolver.setEmitters(msg.emitters || []); break;
-      case 'listener': if(resolver) resolver.setListener(msg.position); break;
+      case 'listener': if(resolver) resolver.setListener({ position: msg.position, orient: msg.orient }); break;
       case 'env':      if(resolver) resolver.setEnv(msg.env); break;
       case 'medium':
         //Resolve the preset by name on the worker side (presets aren't structured-clone

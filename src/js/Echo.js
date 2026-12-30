@@ -24,5 +24,5 @@
   //acoustics in the audio thread. Feature code can read this to stay honest.
   Echo.PHILOSOPHY = 'bake-offline-drive-parameters-at-runtime';
 
-  Echo.VERSION = '0.1.0';
+  Echo.VERSION = '0.1.1';
 })(typeof globalThis !== 'undefined' ? globalThis : this);

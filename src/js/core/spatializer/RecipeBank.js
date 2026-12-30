@@ -16,7 +16,9 @@
 //              into a ring of `buses` (16) world-fixed HRTF panners. A voice crossfades between
 //              the two, and a direct output is not handed to a new voice until the old one has
 //              faded off it.
-//  HEAD        head-locked voices (at the listener) go to a centred stereo bus.
+//  HEAD        voices at the listener go to a stereo bus, panned left/right by which side of the
+//              head they sit on (the wind on each ear). Decided every frame, not at spawn: a
+//              voice that starts beside you and moves off crossfades onto the panners.
 //
 //THE FRAME. Positions arrive listener-local in WORLD axes (Emitter: listener at the origin; the
 //AudioListener carries the head's orientation). So the bus panners sit at fixed world
@@ -40,7 +42,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   var MIN_GAIN = 1e-4;         //−80 dB: below this a record is not worth a voice
   var DIRECT_RELEASE_SEC = 0.15;
   var BUS_DIST_M = 10;
-  var HEAD_M = 0.5;
+  var HEAD_M = 0.5, HEAD_LEAVE_M = 0.6;   //in / out radius, so one hovering at the edge does not flip
+  var HEAD_OUT = -2;                      //the worklet's HEAD: goes in the packet's `direct` field
   //A SWAP across the render line (virtual ↔ rendered) is a crossfade, not a cut: the voice that
   //loses its place fades out over this, the one that gains it fades in over it. A source that
   //actually leaves (Engine.free) keeps its own short release.
@@ -93,6 +96,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     this.ready = false;
     this.failed = null;
     this.node = null;
+    this._right = { x: 1, y: 0, z: 0 };    //the listener's right ear, world axes (setOrientation)
     this._lastPump = -Infinity;
     this._pending = [];                    //structural messages for the next post
     this._directOwner = [];                //direct slot → record (or null)
@@ -173,21 +177,27 @@ Echo.core.spatializer = Echo.core.spatializer || {};
   RecipeBank.clipBase = function(){
     if(Echo.config && Echo.config.waterClipBase) return Echo.config.waterClipBase.replace(/\/?$/, '/');
     if(SCRIPT_SRC && /\/src\/js\/core\/spatializer\/RecipeBank\.js/.test(SCRIPT_SRC)) return SCRIPT_SRC.replace(/src\/js\/core\/spatializer\/RecipeBank\.js.*$/, 'assets/water/');
-    //The built bundle (…/dist/echo-engine.v0.1.0.min.js): the repo layout puts assets/ beside dist/.
+    //The built bundle (…/dist/echo-engine.v0.1.1.min.js): the repo layout puts assets/ beside dist/.
     if(SCRIPT_SRC && /\/dist\/echo-engine[^\/]*\.js(?:[?#].*)?$/.test(SCRIPT_SRC)) return SCRIPT_SRC.replace(/dist\/echo-engine[^\/]*\.js.*$/, 'assets/water/');
     return '/echo-engine/assets/water/';
   };
+  //A failed download is tried again after 5 s, 10 s, 20 s … up to 5 min; its recipe plays the
+  //fallback meanwhile. `_clipFails[name]` = { n, at }; a clip the manifest does not list has no
+  //entry, and stays failed.
+  function retryDelay(n){ return Math.min(300, 5 * Math.pow(2, n - 1)); }
   function b64(str){ var bin = atob(str), u = new Uint8Array(bin.length); for(var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
   RecipeBank.prototype.clipState = function(name){ return (this._clips && this._clips[name]) || null; };
   RecipeBank.prototype._ensureClip = function(name){
     var C = this._clips || (this._clips = {});
-    if(C[name]) return C[name];
+    var F = this._clipFails || (this._clipFails = {}), f = F[name];
+    if(C[name] && !(C[name] === 'failed' && f && this.ctx.currentTime >= f.at)) return C[name];
     C[name] = 'loading';
     var self = this, base = RecipeBank.clipBase();
     var manifest = this._clipManifest || (this._clipManifest = fetch(base + 'water-clips.json').then(function(r){ if(!r.ok) throw new Error('water-clips.json ' + r.status); return r.json(); }));
+    manifest['catch'](function(){ if(self._clipManifest === manifest) self._clipManifest = null; });   //fetched afresh next time
     manifest.then(function(M){
       var e = M && M.clips && M.clips[name];
-      if(!e) throw new Error('no clip ' + name + ' in water-clips.json');
+      if(!e){ var none = new Error('no clip ' + name + ' in water-clips.json'); none.permanent = true; throw none; }
       return Promise.all([
         fetch(base + e.url).then(function(r){ if(!r.ok) throw new Error(e.url + ' ' + r.status); return r.arrayBuffer(); })
           .then(function(buf){ return self.ctx.decodeAudioData(buf); }),
@@ -215,7 +225,9 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       C[name] = 'ready';
     }).catch(function(err){
       C[name] = 'failed';
-      console.warn('[echo] water clip "' + name + '" unavailable, its recipe plays the synthetic fallback:', err && err.message || err);
+      var tries = (f ? f.n : 0) + 1;
+      if(err && err.permanent) delete F[name]; else F[name] = { n: tries, at: self.ctx.currentTime + retryDelay(tries) };
+      if(tries === 1) console.warn('[echo] water clip "' + name + '" unavailable, its recipe plays the synthetic fallback:', err && err.message || err);
     });
     return C[name];
   };
@@ -352,6 +364,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return r;
   };
 
+  //Which way the head's right side points, from Engine.setListener's {fx..uz}: forward × up.
+  RecipeBank.prototype.setOrientation = function(o){
+    var x = o.fy * o.uz - o.fz * o.uy, y = o.fz * o.ux - o.fx * o.uz, z = o.fx * o.uy - o.fy * o.ux;
+    var l = Math.sqrt(x * x + y * y + z * z);
+    if(l > 1e-6){ this._right.x = x / l; this._right.y = y / l; this._right.z = z / l; }
+  };
+
   RecipeBank.prototype.applySlot = function(id, floats, base){
     var r = this.records[id];
     if(!r) return;
@@ -364,7 +383,8 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     r.send = floats[base + F.reverbSend] || 0;
     r.x = floats[base + F.posX]; r.y = floats[base + F.posY]; r.z = floats[base + F.posZ];
     r.dry = !!((floats[base + F.flags] | 0) & T.FLAG_DRY);
-    r.head = (r.x * r.x + r.y * r.y + r.z * r.z) < HEAD_M * HEAD_M;
+    var hr = r.head ? HEAD_LEAVE_M : HEAD_M;
+    r.head = (r.x * r.x + r.y * r.y + r.z * r.z) < hr * hr;
   };
 
   RecipeBank.prototype.remove = function(id, fade){
@@ -419,7 +439,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
           //A brand-new source starts on the slot's own 20 ms ramp (like a node voice); one that
           //was waiting virtually is promoted with a crossfade.
           r.rendered = true; r.sigs = ls.key;
-          this._pending.push({ t: 'add', id: r.id, head: r.head, layers: ls.specs, fade: r.seen ? SWAP_FADE_SEC : 0 });
+          this._pending.push({ t: 'add', id: r.id, layers: ls.specs, fade: r.seen ? SWAP_FADE_SEC : 0 });
         } else if(ls.key !== r.sigs){
           r.sigs = ls.key;
           this._pending.push({ t: 'layers', id: r.id, layers: ls.specs });
@@ -461,6 +481,13 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       buf[o] = r.id; buf[o + 1] = num(r.gain, 0); buf[o + 2] = r.lpf; buf[o + 3] = r.hpf; buf[o + 4] = num(r.send, 0);
       buf[o + 5] = k; buf[o + 6] = Math.cos(fr * Math.PI / 2); buf[o + 7] = Math.sin(fr * Math.PI / 2);
       buf[o + 8] = r.direct; buf[o + 9] = L.length;
+      if(r.head){
+        //Equal power across the head by how far to one side it sits: −1 left ear, 0 middle, +1 right.
+        var hd = Math.sqrt(r.x * r.x + r.y * r.y + r.z * r.z), R = this._right;
+        var side = hd > 1e-4 ? Math.max(-1, Math.min(1, (r.x * R.x + r.y * R.y + r.z * R.z) / hd)) : 0;
+        var ha = (side + 1) * Math.PI / 4;
+        buf[o + 6] = Math.cos(ha); buf[o + 7] = Math.sin(ha); buf[o + 8] = HEAD_OUT;
+      }
       var p = o + H;
       for(var l = 0; l < L.length; l++, p += P){
         M.targets(L[l], recipe, drv, bundle, solo, t);

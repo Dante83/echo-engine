@@ -102,7 +102,15 @@ Echo.core.playlist = Echo.core.playlist || {};
     if(!t) return null;
     if(t.advanceAfterSec > 0) return t.advanceAfterSec;
     var d = this.durationOf(t.assetId);
-    return (d > 0) ? d : null;
+    //Seconds HEARD, not seconds of recording: at half speed a clip lasts twice as long.
+    //(advanceAfterSec above is already in heard seconds.)
+    return (d > 0) ? d / (t.playbackRate > 0 ? t.playbackRate : 1) : null;
+  };
+
+  //The crossfade a track of this length can carry: at most half of it. A track no longer than
+  //the crossfade otherwise triggers its successor at time 0 — a new track every frame.
+  Playlist.prototype._xfade = function(len){
+    return len > 0 ? Math.min(this.crossfadeSec, len / 2) : this.crossfadeSec;
   };
 
   //Region audibility, decided by the HOST (it owns the mask sampler) and pushed in here.
@@ -184,10 +192,11 @@ Echo.core.playlist = Echo.core.playlist || {};
     //With no gap the next track starts crossfadeSec BEFORE this one ends, so the two overlap
     //and the transition is seamless. With a gap we let this track finish first — overlapping
     //into silence would just clip its tail.
-    var trigger = (gap > 0) ? len : Math.max(0, len - this.crossfadeSec);
+    var xf = this._xfade(len);
+    var trigger = (gap > 0) ? len : len - xf;
     if(this._elapsed < trigger) return out;
 
-    out.push({ op: 'release', slot: this._slot, fadeSec: this.crossfadeSec });
+    out.push({ op: 'release', slot: this._slot, fadeSec: xf });
     if(gap > 0){
       this._hold = gap;
       this._playing = false;
@@ -199,7 +208,7 @@ Echo.core.playlist = Echo.core.playlist || {};
     this._slot = 1 - this._slot;
     this._elapsed = 0;
     this._len = null; this._gapNow = null;
-    out.push(this._playDesc(n2, this._slot, this.crossfadeSec));
+    out.push(this._playDesc(n2, this._slot, xf));
     this._pushPrefetch(out);
     return out;
   };
@@ -208,7 +217,7 @@ Echo.core.playlist = Echo.core.playlist || {};
     var t = this.tracks[i] || {};
     var d = {
       op: 'play', slot: slot, assetId: t.assetId,
-      fadeInSec: fadeInSec,
+      fadeInSec: Math.min(fadeInSec, this._xfade(this._trackLength(i))),
       maskId: this.maskId, bedRadius: this.bedRadius, dry: this.dry
     };
     if(t.volume != null) d.volume = t.volume;

@@ -17,7 +17,7 @@
 将这些文件复制到你的项目中，并保持两个文件夹并列放置：
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (the water recordings, about 60 MB, fetched only as heard)
 ```
 
@@ -25,7 +25,7 @@ assets/water/                     (the water recordings, about 60 MB, fetched on
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 如果你把录音托管在其他地方，请在 echo-engine 加载之前设置：
@@ -53,6 +53,7 @@ assets/water/                     (the water recordings, about 60 MB, fetched on
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 版本号位于 `src/python/version.txt`：编辑后重新运行即可发布。
-这会写入 `dist/`：`echo-engine.v0.1.0.js` 和 `.min.js`（旧版本会被删除）、稳定文件名的副本 `echo-engine.master.js` 与 `.master.min.js`，以及 `echo-processor` 和 `physics-worker`（可读版与 `.min.js`）。构建脚本基于路径定位，因此可以在任意位置运行。若没有安装 terser，仍会构建可读文件，并跳过压缩步骤且给出警告。
+这会写入 `dist/`：`echo-engine.v0.1.1.js` 和 `.min.js`（旧版本会被删除）、稳定文件名的副本 `echo-engine.master.js` 与 `.master.min.js`，以及 `echo-processor` 和 `physics-worker`（可读版与 `.min.js`）。构建脚本基于路径定位，因此可以在任意位置运行。若没有安装 terser，仍会构建可读文件，并跳过压缩步骤且给出警告。
 
 ```
 src/js/core/      framework-agnostic engine (no Three.js / A-Frame)

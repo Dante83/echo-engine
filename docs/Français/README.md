@@ -17,7 +17,7 @@ Il fonctionne seul avec des émetteurs placés à la main, ou avec [a-faraway-la
 Copiez ces éléments dans votre projet, en gardant les deux dossiers côte à côte :
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (les enregistrements de l'eau, environ 60 Mo, chargés seulement à mesure qu'on les entend)
 ```
 
@@ -25,7 +25,7 @@ Ajoutez ensuite le script après A-Frame :
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Si vous hébergez les enregistrements ailleurs, définissez ceci avant le chargement d'echo-engine :
@@ -53,6 +53,7 @@ Un manifeste minimal :
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 La version se trouve dans `src/python/version.txt` : modifiez-la puis relancez pour publier.
-Cela écrit dans `dist/` : `echo-engine.v0.1.0.js` et `.min.js` (les versions plus anciennes sont supprimées), des copies au nom stable `echo-engine.master.js` et `.master.min.js`, ainsi que `echo-processor` et `physics-worker` (lisibles et `.min.js`). La compilation est ancrée sur l'emplacement du script, elle peut donc être lancée depuis n'importe où. Sans terser, les fichiers lisibles sont tout de même compilés et l'étape de minification est ignorée avec un avertissement.
+Cela écrit dans `dist/` : `echo-engine.v0.1.1.js` et `.min.js` (les versions plus anciennes sont supprimées), des copies au nom stable `echo-engine.master.js` et `.master.min.js`, ainsi que `echo-processor` et `physics-worker` (lisibles et `.min.js`). La compilation est ancrée sur l'emplacement du script, elle peut donc être lancée depuis n'importe où. Sans terser, les fichiers lisibles sont tout de même compilés et l'étape de minification est ignorée avec un avertissement.
 
 ```
 src/js/core/      moteur indépendant du framework (sans Three.js / A-Frame)

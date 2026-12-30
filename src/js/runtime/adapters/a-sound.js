@@ -42,7 +42,10 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
   AFRAME.registerComponent('echo-soundscape', {
     schema: {
       src: { type: 'string', default: '' },           //soundscape.json manifest URL
+      //Least distance a clip streams at; an emitter that carries further keeps playing further out.
       streamRadius: { type: 'number', default: 64 },
+      //Decoded clips kept in memory. What is in range is always kept, even past this.
+      maxAssets: { type: 'number', default: 32 },
       //THE BUDGET, three numbers (2026-10-05). It used to be ONE — `maxVoices` sized both the
       //adapter's source ids and the node-graph voice pool — and at 24–48 the adapter ran out of
       //ids and silently skipped whatever came last (island-sholes' waterfalls).
@@ -106,7 +109,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
                                                 bankVoices: this.data.bankVoices, bankDirect: this.data.bankDirect });
       this.ecotope = this.data.ecotope ? new ECO.EcotopeEngine() : null;
       var RS = streaming();
-      this.streamer = RS ? new RS.SoundscapeStreamer({ audioContext: this.ctx, streamRadius: this.data.streamRadius }) : null;
+      this.streamer = RS ? new RS.SoundscapeStreamer({ audioContext: this.ctx, streamRadius: this.data.streamRadius, maxAssets: this.data.maxAssets }) : null;
       this.adapter = new RA.SceneAdapter({
         engine: this.engine, streamer: this.streamer, ecotope: this.ecotope,
         maxSources: Math.max(this.data.maxSources, this.data.maxVoices), envProvider: this._envProvider.bind(this)
@@ -121,7 +124,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       //'water:w:<class>:…' (rivers: trickle/creek/river/rapids), 'water:fall:*', 'water:s:*'
       //(surf), 'water:l:*' (lake laps), 'water:underwater', 'water:sea:*' (the open sea ring).
       var self = this;
-      window.echo = {
+      this._console = window.echo = {
         who: function(n){ var w = self.adapter.who(n || 25); console.table(w); return w; },
         mute: function(){ var a = self.adapter.isolate({ mute: [].slice.call(arguments) }); console.log('echo: muted', a && a.mute); return a; },
         solo: function(){ var a = self.adapter.isolate({ solo: [].slice.call(arguments) }); console.log('echo: solo', a && a.solo); return a; },
@@ -152,12 +155,24 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       }) : null;
       this.contactPlayer = this.contact ? new WCm.Player(this.adapter, this.contact) : null;
 
-      //AudioContext needs a user gesture; resume on first interaction (and on enter-vr).
-      var resume = function(){ if(self.ctx.state === 'suspended') self.ctx.resume(); };
-      ['click', 'touchstart', 'keydown'].forEach(function(ev){
-        window.addEventListener(ev, resume, { once: true, passive: true });
-      });
-      sceneEl.addEventListener('enter-vr', resume);
+      //AudioContext needs a user gesture; resume on interaction (and on enter-vr). The listeners
+      //STAY: iOS puts the context in 'interrupted' for a call or a locked screen, any number of
+      //times, and each time it takes another resume. (iOS counts touchend as a gesture, not
+      //touchstart.) Once running, this is one comparison per event.
+      var resume = function(){
+        var st = self.ctx.state;
+        if(st === 'running' || st === 'closed' || document.hidden) return;
+        var p = self.ctx.resume();
+        if(p && p['catch']) p['catch'](function(){});       //not a gesture after all: the next one will do
+      };
+      this._offResume = [];
+      var listen = function(target, ev){
+        target.addEventListener(ev, resume, { passive: true });
+        self._offResume.push(function(){ target.removeEventListener(ev, resume); });
+      };
+      ['click', 'touchstart', 'touchend', 'keydown'].forEach(function(ev){ listen(window, ev); });
+      listen(document, 'visibilitychange');
+      listen(sceneEl, 'enter-vr');
 
       if(this.data.src && !this.streamer){
         console.error('[echo] echo-soundscape: src given but runtime/streaming/SoundscapeStreamer.js ' +
@@ -165,6 +180,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         this.ready = true;   //still useful: echo-emitter, ecotope and the wind layer need no manifest
       } else if(this.data.src){
         this.streamer.load(this.data.src).then(function(m){
+          if(self._removed) return;
           self._applyManifest(m);
           self.ready = true;
           console.info('[echo] soundscape ready: ' + m.assets.length + ' assets, ' + m.emitters.length + ' emitters');
@@ -172,6 +188,19 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       } else {
         this.ready = true; //manifest-less: echo-emitter / ecotope only
       }
+    },
+
+    //Changes on a running scene. A-Frame also calls this once straight after init, with everything
+    //already applied. What sizes the engine (maxSources, maxVoices, bankVoices, bankDirect), `src`
+    //and the on/off switches of whole layers are read at init only: remove and re-add for those.
+    update: function(old){
+      if(!old || old.masterGain === undefined) return;
+      var d = this.data;
+      if(d.masterGain !== old.masterGain) this.engine.setMasterGain(d.masterGain);
+      if(this.streamer){ this.streamer.streamRadius = d.streamRadius; this.streamer.cache.maxEntries = d.maxAssets; }
+      if(this.wind) this.wind.gain = d.windGain;
+      if(this.water){ this.water.gain = d.waterGain; this.water.splashGain = d.splashGain; }
+      if(d.terrainSelector !== old.terrainSelector) this._api = null;
     },
 
     //Register manifest-provided ecotope pools + material/biome overrides.
@@ -293,6 +322,7 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(this.data.terrainOcclusion && this.adapter && !this.adapter.heightAt) this.adapter.heightAt = heightAt;
       if(this.water) this.water.heightAt = heightAt;
       if(this.wind) this.wind.heightAt = heightAt;   //the near-ground lee at your ears
+      if(this.ecotope) this.ecotope.heightAt = heightAt;   //one-shots stay out of the ground
     },
 
     //Asset resolver for ecotope one-shots (cached buffer, kick a fetch if missing).
@@ -406,8 +436,13 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       if(this._offImpact){ this._offImpact(); this._offImpact = null; }
       if(this.water) this.water.clear();
       if(this.contactPlayer) this.contactPlayer.clear();
-      if(this.engine) this.engine.freeAll();
+      if(this.engine) this.engine.dispose();
       if(Echo.runtime.adapters._active === this) Echo.runtime.adapters._active = null;
+      if(window.echo === this._console) delete window.echo;
+      this._removed = true;
+      this._offResume.forEach(function(off){ off(); });
+      //Browsers allow only a handful of open contexts; a scene that comes and goes runs out.
+      if(this.ctx.state !== 'closed'){ var p = this.ctx.close(); if(p && p['catch']) p['catch'](function(){}); }
     }
   });
 
@@ -422,9 +457,17 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
       maxDistance: { type: 'number', default: 10000 }
     },
 
-    init: function(){
-      this._scene = Echo.runtime.adapters._active || null;
-      if(!this._scene){ console.warn('[echo] echo-emitter needs an echo-soundscape on the scene'); return; }
+    init: function(){ this._entry = null; this._scene = null; this._attach(); },
+
+    //⚠ A-Frame initialises CHILDREN BEFORE THE SCENE'S OWN COMPONENTS, so in the ordinary page (the
+    //README's) there is no echo-soundscape yet when this runs. tick keeps looking, and finds a new
+    //one if the soundscape is removed and put back.
+    _attach: function(){
+      var scene = Echo.runtime.adapters._active || null;
+      if(scene === this._scene) return;
+      this._detach();
+      this._scene = scene;
+      if(!scene) return;
       this._entry = {
         id: 'emitter-' + this.el.id + '-' + Math.random().toString(36).slice(2),
         kind: this.data.kind, assetId: this.data.assetId || null,
@@ -432,22 +475,52 @@ Echo.runtime.adapters = Echo.runtime.adapters || {};
         refDistance: this.data.refDistance, maxDistance: this.data.maxDistance,
         position: [0, 0, 0]
       };
-      this._scene.adapter.extraEmitters.push(this._entry);
-      //Ensure the asset is fetched so sync() can spawn it once decoded.
-      if(this._entry.assetId != null && this._scene.streamer) this._scene.streamer.ensureAsset(this._entry.assetId);
+      this._place();
+      //The adapter hands extraEmitters to the streamer each frame, which fetches the clip (once the
+      //manifest is in) and keeps it.
+      scene.adapter.extraEmitters.push(this._entry);
     },
 
-    tick: function(){
-      if(!this._entry) return;
-      var p = this.el.object3D.position; //(local; world-tracking refinement is a forward note)
-      this._entry.position[0] = p.x; this._entry.position[1] = p.y; this._entry.position[2] = p.z;
+    _detach: function(){
+      if(this._scene && this._entry){
+        var arr = this._scene.adapter.extraEmitters, i = arr.indexOf(this._entry);
+        if(i >= 0) arr.splice(i, 1);
+      }
+      this._entry = null; this._scene = null;
     },
 
-    remove: function(){
-      if(!this._scene || !this._entry) return;
-      var arr = this._scene.adapter.extraEmitters, i = arr.indexOf(this._entry);
-      if(i >= 0) arr.splice(i, 1);
-    }
+    //Where the entity is in the WORLD, parents and all. Read off the matrix: getWorldPosition wants
+    //a THREE.Vector3.
+    _place: function(){
+      var o = this.el.object3D, p = this._entry.position;
+      o.updateWorldMatrix(true, false);
+      var m = o.matrixWorld.elements;
+      p[0] = m[12]; p[1] = m[13]; p[2] = m[14];
+    },
+
+    update: function(old){
+      var e = this._entry, d = this.data;
+      if(!e || !old || old.kind === undefined) return;      //first call: init has just built it
+      if(d.assetId !== old.assetId || d.kind !== old.kind || d.loop !== old.loop){
+        this._detach(); this._attach();                     //another sound: a new voice
+        return;
+      }
+      e.volume = d.volume; e.refDistance = d.refDistance; e.maxDistance = d.maxDistance;
+      this._scene.adapter.refresh(e);
+    },
+
+    tick: function(time){
+      this._attach();
+      if(this._entry){ this._place(); return; }
+      //Still none after a few seconds: probably forgotten, so say so (once).
+      if(this._since == null) this._since = time;
+      if(!this._warned && time - this._since > 5000){
+        this._warned = true;
+        console.warn('[echo] echo-emitter needs an echo-soundscape on the scene');
+      }
+    },
+
+    remove: function(){ this._detach(); }
   });
 })();
 

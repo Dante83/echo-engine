@@ -17,7 +17,7 @@ Działa samodzielnie, z ręcznie umieszczonymi emiterami, albo razem z [a-farawa
 Skopiuj te pliki do swojego projektu, zachowując oba foldery obok siebie:
 
 ```
-dist/echo-engine.v0.1.0.min.js
+dist/echo-engine.v0.1.1.min.js
 assets/water/                     (nagrania wody, około 60 MB, pobierane tylko wtedy, gdy są słyszane)
 ```
 
@@ -25,7 +25,7 @@ Następnie dodaj skrypt po A-Frame:
 
 ```html
 <script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script>
-<script src="/dist/echo-engine.v0.1.0.min.js"></script>
+<script src="/dist/echo-engine.v0.1.1.min.js"></script>
 ```
 
 Jeśli hostujesz nagrania gdzie indziej, ustaw to przed załadowaniem echo-engine:
@@ -53,6 +53,7 @@ Minimalny manifest:
 
 ```json
 {
+  "version": "0.1.0",
   "assets": [{ "id": "waterfall", "url": "sounds/waterfall.ogg", "gain": 1.0 }],
   "emitters": [
     { "id": "fall-1", "kind": "point", "assetId": "waterfall", "position": [4, 1, -6],
@@ -121,7 +122,7 @@ python3 src/python/make-combined.py
 ```
 
 Wersja znajduje się w `src/python/version.txt`: edytuj ją i uruchom ponownie, aby wydać nowe wydanie.
-Zapisuje to do `dist/`: `echo-engine.v0.1.0.js` i `.min.js` (starsze wersje są usuwane), kopie o stałej nazwie `echo-engine.master.js` i `.master.min.js` oraz `echo-processor` i `physics-worker` (czytelne i `.min.js`). Build jest zakotwiczony względem ścieżki pliku, więc działa z dowolnego miejsca. Bez terser czytelne pliki nadal się zbudują, a krok minifikacji zostanie pominięty z ostrzeżeniem.
+Zapisuje to do `dist/`: `echo-engine.v0.1.1.js` i `.min.js` (starsze wersje są usuwane), kopie o stałej nazwie `echo-engine.master.js` i `.master.min.js` oraz `echo-processor` i `physics-worker` (czytelne i `.min.js`). Build jest zakotwiczony względem ścieżki pliku, więc działa z dowolnego miejsca. Bez terser czytelne pliki nadal się zbudują, a krok minifikacji zostanie pominięty z ostrzeżeniem.
 
 ```
 src/js/core/      silnik niezależny od frameworka (bez Three.js / A-Frame)

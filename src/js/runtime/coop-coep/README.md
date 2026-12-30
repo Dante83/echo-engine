@@ -69,7 +69,7 @@ service worker from your **site root** and load it first on each page that shoul
 
 ```html
 <script src="/coi-serviceworker.js"></script>   <!-- before everything else -->
-<script src="dist/echo-engine.v0.1.0.js"></script>
+<script src="dist/echo-engine.v0.1.1.js"></script>
 ```
 
 On a page's first visit it registers itself, tells the worker to isolate that page's folder,

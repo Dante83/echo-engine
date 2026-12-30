@@ -1,3 +1,33 @@
+**Version 0.1.1**
+
+Bug fixes only.
+
+* Fixed **the README quick start being silent**: an `echo-emitter` set up before the scene's `echo-soundscape`
+  (the usual order) now joins it when it appears, and its clip is asked for until it arrives. The sample
+  manifest was also missing its required `version`.
+* Fixed **wind on the ears being mono**: the recipe bank pans voices at your head left and right, and a
+  head-locked offset now turns with the head. A voice that starts beside you and moves off is no longer
+  stuck in the centre.
+* Fixed **nested `echo-emitter`s** playing at their local position instead of their world one.
+* Fixed **clicks**: a stolen voice fades out on its own chain, and changing room crossfades the reverb.
+* Fixed **more looping emitters than `maxVoices`** taking voices from each other and restarting every frame.
+  The loudest play; the rest wait, silent, until they are clearly louder than one that is playing.
+* Fixed **playlist tracks shorter than the crossfade** restarting every frame.
+* Fixed **pitched-down sounds being cut off**: playlists, ecotope one-shots and water contacts count the
+  playback rate in a sound's length.
+* Fixed **endless refetching with more than 32 clips in range**: a clip in range is never evicted. The cache
+  size is `maxAssets` on `echo-soundscape`.
+* Fixed **seams in the looping noise tables** behind wind and water.
+* Fixed **ecotope one-shots landing underground** on slopes.
+* Fixed **far-carrying emitters stopping at `streamRadius`**: one that states a `maxDistance` streams for as
+  far as it can be heard.
+* Fixed **failed downloads never being retried**: they are, after 5 s, then 10 s, up to 5 minutes.
+* Fixed **iOS staying silent after an interruption** (a call, a locked screen).
+* Fixed **removing `echo-soundscape`** leaving its AudioContext open and its listeners attached.
+* `echo-emitter` and the gains, `streamRadius` and `maxAssets` of `echo-soundscape` now follow changes to the
+  attribute.
+* Fixed **`ThreadedEngine`** not passing on state set before `start()` to the worker.
+
 **Version 0.1.0**
 
 * Added the **thread spine**: `SharedArrayBuffer` ring buffer and seqlock snapshot, with a

@@ -95,6 +95,12 @@ Echo.core.spatializer = Echo.core.spatializer || {};
     return v;
   };
 
+  //Should a source that has no voice be given one now? (Recipes: always, the bank ranks its own.)
+  Engine.prototype.admits = function(gain, dry, desc){
+    if(desc && desc.kind === 'recipe' && this.bank && !this.bank.failed) return true;
+    return this.pool.admits(gain, dry);
+  };
+
   //Apply one frame of params. Each slot i in [0,numSources) is sourceId i (slot index
   //IS the id, per the schema contract). Slots flagged inactive are skipped; a live voice
   //whose slot went inactive is freed so its PannerNode is reclaimed.
@@ -147,6 +153,7 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       L.setPosition(pos.x, pos.y, pos.z);
     }
     if(orient){
+      if(this.bank) this.bank.setOrientation(orient);
       if(L.forwardX){
         L.forwardX.setValueAtTime(orient.fx, t);
         L.forwardY.setValueAtTime(orient.fy, t);
@@ -193,6 +200,15 @@ Echo.core.spatializer = Echo.core.spatializer || {};
       var v = this.pool.voices[i];
       if(v.sourceId !== -1) this.pool.free(v.sourceId);
     }
+    return this;
+  };
+
+  //Finished with this engine for good: everything off and unhooked. The AudioContext is the
+  //caller's to close.
+  Engine.prototype.dispose = function(){
+    this.freeAll();
+    if(this.bank) this.bank.dispose();
+    try { this.master.disconnect(); } catch(e){}
     return this;
   };
 
